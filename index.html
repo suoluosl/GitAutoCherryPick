@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:">
+  <title>Git Auto Cherry-Pick</title>
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-container">
+    <!-- 标题栏 -->
+    <div class="title-bar">
+      <div class="title-left">
+        <div class="logo"></div>
+        <h1>Git Auto Cherry-Pick</h1>
+        <span class="version" id="app-version"></span>
+      </div>
+      <div class="window-controls">
+        <button id="btn-minimize" title="最小化">&#8211;</button>
+        <button id="btn-close" title="关闭">&#10005;</button>
+      </div>
+    </div>
+
+    <!-- 提示区域 -->
+    <div class="notice-section">
+      <div class="notice-header" id="notice-toggle">
+        <div class="notice-title">
+          <span>&#9888;</span>
+          <span>使用须知</span>
+        </div>
+        <span class="notice-toggle" id="notice-toggle-text">收起 &#9650;</span>
+      </div>
+      <div class="notice-content expanded" id="notice-content">
+        <h4 class="info">&#9432; 基本使用流程：</h4>
+          <li><strong>1. 配置管理</strong>：首先通过"管理仓库"添加一个或多个本地 Git 仓库（即从git上克隆到本地的游戏项目文件夹），通过"管理组合"保存常用配置</li>
+          <li><strong>2. 选择源</strong>：选择源仓库和要 cherry-pick 的分支（你想要拣选到别的分支去的提交所在的仓库）</li>
+          <li><strong>3. 添加目标</strong>：添加一个或多个目标仓库和分支（你想要将提交应用到的仓库和分支，分支差异大的如国服和美服间建议克隆单独的仓库进而选择多个目标，避免在一个仓库内操作拣选到多分支）</li>
+          <li><strong>4. 选择提交</strong>：从源分支中选择要应用的提交</li>
+          <li><strong>5. 执行操作</strong>：点击"执行"按钮开始 cherry-pick，确认无误后推送</li>
+          <li><strong>提示</strong>：如果执行过程耗时久，请耐心等待，一般是远程太多提交拉取时间长，你手动处理一样要这么久，不是本工具的问题~</li>
+        </ul>
+        
+        <h4 class="success">&#10004; 适用场景：</h4>
+        <ul>
+          <li>提交内容在目标分支无冲突（如新增文件、独立模块修改）</li>
+          <li>同步小范围、独立的功能提交或 bugfix</li>
+        </ul>
+        
+        <h4 class="warning">&#9888; 可能需要手动处理：</h4>
+        <ul>
+          <li>涉及相同文件的不同修改 → 可能产生冲突，需手动解决</li>
+          <li>依赖其他 commit 的提交 → 需按正确顺序选择</li>
+        </ul>
+        
+        <h4 class="error">&#10008; 不建议使用本工具：</h4>
+        <ul>
+          <li>大规模重构或跨模块改动</li>
+          <li>合并冲突复杂的历史提交</li>
+          <li>需要修改 commit 内容的场景（请使用 git rebase -i）</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- 工具栏 -->
+    <div class="toolbar">
+      <div class="toolbar-group">
+        <label>配置:</label>
+        <select id="config-select">
+          <option value="">选择已保存的组合...</option>
+        </select>
+        <button class="btn btn-secondary" id="btn-manage-config">管理组合</button>
+      </div>
+      <div class="toolbar-spacer"></div>
+      <div class="toolbar-group">
+        <button class="btn btn-secondary" id="btn-manage-repo">管理仓库</button>
+      </div>
+    </div>
+
+    <!-- 主内容区 -->
+    <div class="main-content">
+      <!-- 左侧面板：源 + 目标 -->
+      <div class="panel panel-left" id="config-panel">
+        <!-- 源 -->
+        <div class="panel-section">
+          <div class="panel-title">源</div>
+          <div class="panel-row">
+            <label>仓库:</label>
+            <select id="source-repo">
+              <option value="">选择仓库...</option>
+            </select>
+          </div>
+          <div class="panel-row">
+            <label>分支:</label>
+            <select id="source-branch">
+              <option value="">选择分支...</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- 目标 -->
+        <div class="panel-section">
+          <div class="panel-title">
+            <span>目标</span>
+            <button class="btn btn-small btn-secondary" id="btn-add-target">+ 添加目标</button>
+          </div>
+          <div id="target-list">
+            <div class="empty-state-small">
+              <div>点击上方按钮添加目标</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 操作按钮 -->
+        <div class="panel-actions">
+          <button class="btn btn-secondary" id="btn-save-config">保存为组合</button>
+          <button class="btn btn-primary btn-execute" id="btn-execute">&#9654; 执行</button>
+        </div>
+      </div>
+
+      <div class="panel-divider"></div>
+
+      <!-- 右侧面板：提交列表 -->
+      <div class="panel panel-right" id="commit-panel">
+        <div class="panel-title">提交列表</div>
+        <div class="search-row">
+          <input type="text" class="search-input" id="commit-search" placeholder="搜索提交(消息/作者/版本号)...">
+          <button class="btn btn-secondary" id="btn-select-all">全选</button>
+        </div>
+        <div class="list-container" id="commit-list">
+          <div class="list-header">
+            <span>Commits</span>
+            <div class="header-controls">
+              <span id="commit-count">0 个提交</span>
+              <button class="btn btn-secondary" id="btn-refresh-commits" title="刷新提交列表">
+                <span style="font-size: 16px;">🔄</span>
+                <span style="margin-left: 6px;">刷新</span>
+              </button>
+            </div>
+          </div>
+          <div id="commit-items">
+            <div class="empty-state">
+              <div class="empty-state-icon">&#128193;</div>
+              <div>请先选择源仓库和分支</div>
+            </div>
+          </div>
+        </div>
+        <div class="list-footer">
+          <span>已选: <span id="selected-commit-count">0</span> 个提交</span>
+          <button class="btn btn-secondary btn-small" id="btn-load-more" disabled>加载更多</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 日志区域 -->
+    <div class="log-section" id="log-section">
+      <div class="log-resize-handle" id="log-resize-handle"></div>
+      <div class="log-header" id="log-toggle">
+        <span class="log-title">执行日志</span>
+        <div class="log-controls">
+          <button id="btn-clear-log">清空</button>
+          <span id="log-toggle-text">展开 &#9660;</span>
+        </div>
+      </div>
+      <div class="log-content expanded" id="log-content">
+        <div class="log-line">
+          <span class="time">[--:--:--]</span>
+          <span class="info">等待执行...</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Loading 遮罩 -->
+  <div class="loading-overlay" id="loading-overlay">
+    <div class="loading-content">
+      <div class="loading-spinner"></div>
+      <div class="loading-text">正在执行 Cherry-pick...</div>
+      <div class="loading-subtext" id="loading-subtext">请勿关闭窗口</div>
+    </div>
+  </div>
+
+  <!-- 确认执行对话框 -->
+  <div class="modal-overlay" id="modal-confirm">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>确认执行 Cherry-pick</h3>
+        <button class="modal-close" data-close="modal-confirm">&#10005;</button>
+      </div>
+      <div class="modal-body">
+        <div class="confirm-section">
+          <h4>源:</h4>
+          <div class="confirm-source" id="confirm-source">EN-Dev / feature-x</div>
+        </div>
+        <div class="confirm-section">
+          <h4>提交:</h4>
+          <div class="confirm-commits" id="confirm-commits"></div>
+        </div>
+        <div class="confirm-section">
+          <h4>目标:</h4>
+          <div class="confirm-targets" id="confirm-targets"></div>
+        </div>
+        <p style="margin-top: 16px; color: #ffa726; font-size: 12px;">
+          &#9888; 执行前将自动 stash 并 pull 最新代码
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" data-close="modal-confirm">取消</button>
+        <button class="btn btn-primary" id="btn-confirm-execute">确认执行</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 冲突处理对话框 -->
+  <div class="modal-overlay" id="modal-conflict">
+    <div class="modal" style="min-width: 500px;">
+      <div class="modal-header">
+        <h3>&#9888; Cherry-pick 冲突</h3>
+        <button class="modal-close" data-close="modal-conflict">&#10005;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label>仓库:</label>
+          <div id="conflict-repo" style="color: #81d4fa;">CN-Dev</div>
+        </div>
+        <div class="form-group">
+          <label>分支:</label>
+          <div id="conflict-branch">cn_main</div>
+        </div>
+        <div class="form-group">
+          <label>提交:</label>
+          <div id="conflict-commit" style="font-family: monospace; color: #ffa726;">abc123 - fix: 修复登录问题</div>
+        </div>
+        <div class="form-group">
+          <label>冲突文件:</label>
+          <div class="conflict-list" id="conflict-files"></div>
+          <div class="batch-actions">
+            <button class="btn btn-secondary" id="btn-all-ours">全部使用当前分支</button>
+            <button class="btn btn-secondary" id="btn-all-theirs">全部使用传入提交</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="btn-abort-conflict">放弃并恢复</button>
+        <button class="btn btn-primary" id="btn-resolve-conflict">应用所选方案并继续</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 推送确认对话框 -->
+  <div class="modal-overlay" id="modal-push">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>&#10004; Cherry-pick 完成</h3>
+        <button class="modal-close" data-close="modal-push">&#10005;</button>
+      </div>
+      <div class="modal-body">
+        <div class="confirm-section">
+          <h4>执行结果:</h4>
+          <div class="confirm-targets" id="push-results"></div>
+        </div>
+        <p style="margin-top: 16px; font-size: 13px;">
+          是否推送到远程仓库？
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" data-close="modal-push">取消推送</button>
+        <button class="btn btn-primary" id="btn-confirm-push">全部推送</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 管理仓库对话框 -->
+  <div class="modal-overlay" id="modal-repos">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>管理仓库</h3>
+        <button class="modal-close" data-close="modal-repos">&#10005;</button>
+      </div>
+      <div class="modal-body">
+        <div id="repo-list"></div>
+        <button class="btn btn-secondary" id="btn-add-repo" style="margin-top: 12px; width: 100%;">
+          + 添加仓库
+        </button>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" data-close="modal-repos">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 管理组合对话框 -->
+  <div class="modal-overlay" id="modal-configs">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>管理配置组合</h3>
+        <button class="modal-close" data-close="modal-configs">&#10005;</button>
+      </div>
+      <div class="modal-body">
+        <div id="config-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" data-close="modal-configs">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 保存组合对话框 -->
+  <div class="modal-overlay" id="modal-save-config">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>保存配置组合</h3>
+        <button class="modal-close" data-close="modal-save-config">&#10005;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label>组合名称:</label>
+          <input type="text" id="config-name" placeholder="例如: 同步到CN全分支">
+        </div>
+        <div class="form-group">
+          <label>当前配置预览:</label>
+          <div class="config-preview" id="config-preview"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" data-close="modal-save-config">取消</button>
+        <button class="btn btn-primary" id="btn-do-save-config">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 覆盖确认对话框 -->
+  <div class="modal-overlay" id="modal-overwrite">
+    <div class="modal" style="min-width: 350px;">
+      <div class="modal-header">
+        <h3>覆盖确认</h3>
+        <button class="modal-close" data-close="modal-overwrite">&#10005;</button>
+      </div>
+      <div class="modal-body">
+        <p>已存在同名配置组合 "<span id="overwrite-name"></span>"，是否覆盖？</p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" data-close="modal-overwrite">取消</button>
+        <button class="btn btn-primary" id="btn-confirm-overwrite">覆盖</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>

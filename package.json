@@ -1,0 +1,49 @@
+{
+  "name": "git-auto-cherry-pick",
+  "version": "1.0.2",
+  "description": "Git多分支批量 Cherry-pick 自动化工具",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder",
+    "build:win": "electron-builder --win"
+  },
+  "devDependencies": {
+    "electron": "^28.0.0",
+    "electron-builder": "^26.7.0"
+  },
+  "build": {
+    "appId": "com.git-auto-cherry-pick.app",
+    "productName": "Git Auto Cherry-Pick",
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": "portable",
+      "icon": "icon.png"
+    },
+    "files": [
+      "index.html",
+      "main.js",
+      "preload.js",
+      "renderer.js",
+      "styles.css"
+    ],
+    "compression": "maximum",
+    "removePackageScripts": true,
+    "npmRebuild": false,
+    "asar": true,
+    "forceCodeSigning": false,
+    "extraResources": [
+      {
+        "from": "icon.png",
+        "to": "app.asar.unpacked/icon.png"
+      }
+    ],
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  },
+  "author": "Git Auto Cherry-Pick Developer"
+}
