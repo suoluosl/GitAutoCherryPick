@@ -1,0 +1,19 @@
+directories:
+  output: release
+  buildResources: build
+appId: com.git-auto-cherry-pick.app
+productName: Git Auto Cherry-Pick
+win:
+  target: portable
+files:
+  - filter:
+      - index.html
+      - main.js
+      - preload.js
+      - renderer.js
+      - styles.css
+compression: maximum
+removePackageScripts: true
+npmRebuild: false
+asar: true
+electronVersion: 28.3.3
