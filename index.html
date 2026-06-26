@@ -50,6 +50,7 @@
         
         <h4 class="warning">&#9888; 可能需要手动处理：</h4>
         <ul>
+          <li>当执行失败时可能有的分支已操作成功，请自行检查已成功的分支，排除后再重试不要无脑重试会产生重复提交</li>
           <li>涉及相同文件的不同修改 → 可能产生冲突，需手动解决</li>
           <li>依赖其他 commit 的提交 → 需按正确顺序选择</li>
         </ul>
@@ -202,7 +203,7 @@
           <div class="confirm-targets" id="confirm-targets"></div>
         </div>
         <p style="margin-top: 16px; color: #ffa726; font-size: 12px;">
-          &#9888; 执行前将自动 stash 并 pull 最新代码
+          &#9888; 执行前将自动 stash 储藏本地变更并 pull 最新代码
         </p>
       </div>
       <div class="modal-footer">

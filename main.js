@@ -730,6 +730,7 @@ ipcMain.handle('git:cherryPick', async (event, options) => {
     const { repoPath, branch } = target
     const repoName = path.basename(repoPath)
     let originalBranch; // 在循环开始时声明变量
+    let failRecorded = false;  // 防止重复记录失败
     
     try {
       // 1. 保存当前分支
@@ -754,6 +755,8 @@ ipcMain.handle('git:cherryPick', async (event, options) => {
       
       // 6. Cherry-pick 每个提交
       const pickedCommits = []
+      let cherryPickSuccess = true
+      
       for (const commitHash of commits) {
         try {
           await runGitCommand(repoPath, `cherry-pick ${commitHash}`, true, {
@@ -766,130 +769,219 @@ ipcMain.handle('git:cherryPick', async (event, options) => {
           sendLog(`${repoName}: cherry-pick ${commitHash.slice(0, 7)} 成功`, 'success')
           pickedCommits.push(commitHash)
         } catch (error) {
-          // 检查是否有冲突
-          const status = await runGitCommand(repoPath, 'status --porcelain')
-          if (status.includes('UU') || status.includes('AA') || status.includes('DD')) {
-            sendLog(`${repoName}: cherry-pick ${commitHash.slice(0, 7)} 发生冲突`, 'error')
-            
-            const conflictFiles = status
-              .split('\n')
-              .filter(line => line.match(/^(UU|AA|DD|AU|UA)/))
-              .map(line => line.slice(3))
-            
-            sendLog(`${repoName}: 检测到冲突文件: ${conflictFiles.join(', ')}`, 'info');
-            sendLog(`${repoName}: 保持在当前分支，等待用户解决冲突`, 'info');
-            
-            // 生成详细的错误信息用于系统弹窗
-            const errorAlert = formatErrorForAlert(error, {
-              operation: 'cherry-pick',
-              sourceBranch: sourceBranch,
-              targetBranch: branch,
-              commit: commitHash,
-              repoPath: repoPath
-            });
-            
-            return {
-              success: false,
-              conflict: true,
-              repoPath,
-              branch,
-              commit: commitHash,
-              conflictFiles,
-              originalBranch,
-              errorAlert // 添加格式化的错误信息
+          cherryPickSuccess = false
+          
+          // 先检测是否是冲突（在abort之前，否则状态会被清理）
+          let isConflict = false
+          let conflictFiles = []
+          try {
+            const status = await runGitCommand(repoPath, 'status --porcelain')
+            if (status.includes('UU') || status.includes('AA') || status.includes('DD') || 
+                status.includes('AU') || status.includes('UA')) {
+              isConflict = true
+              conflictFiles = status.split('\n')
+                .filter(line => /^(UU|AA|DD|AU|UA)/.test(line))
+                .map(line => line.slice(3).trim())
             }
-          } else {
-            // 发生其他错误
-            sendLog(`${repoName}: 操作失败`, 'error')
-            
-            // 生成详细的错误信息用于系统弹窗
-            const errorAlert = formatErrorForAlert(error, {
-              operation: 'cherry-pick',
-              sourceBranch: sourceBranch,
-              targetBranch: branch,
-              commit: commitHash,
-              repoPath: repoPath
-            });
-            
-            // 直接抛出包含格式化错误信息的对象，而不是包装在Error中
-            throw {
-              originalError: error.message,
-              formattedAlert: errorAlert,
-              isErrorObject: true
-            };
+          } catch (statusErr) {
+            // 如果status检查失败，从错误信息中判断
+            if (error.message && (error.message.includes('CONFLICT') || error.message.includes('could not apply'))) {
+              isConflict = true
+            }
           }
+          
+          // 尝试中止 cherry-pick
+          try {
+            await runGitCommand(repoPath, 'cherry-pick --abort', true)
+            sendLog(`${repoName}: 已中止 cherry-pick`, 'info')
+          } catch (abortErr) {
+            sendLog(`${repoName}: cherry-pick --abort 失败，尝试强制清理...`, 'warning')
+            try {
+              await runGitCommand(repoPath, 'reset --merge', true)
+              sendLog(`${repoName}: 已通过 reset --merge 清理状态`, 'info')
+            } catch (resetErr) {
+              sendLog(`${repoName}: 强制清理也失败: ${resetErr.message}`, 'warning')
+            }
+          }
+          
+          if (isConflict) {
+            const conflictInfo = conflictFiles.length > 0 ? `: ${conflictFiles.join(', ')}` : ''
+            sendLog(`${repoName}: cherry-pick ${commitHash.slice(0, 7)} 发生冲突${conflictInfo}`, 'error')
+            results.push({
+              repoPath, branch,
+              success: false,
+              error: `cherry-pick 冲突${conflictInfo}`,
+              originalBranch,
+              failType: 'conflict'
+            })
+          } else {
+            sendLog(`${repoName}: cherry-pick 操作失败`, 'error')
+            results.push({
+              repoPath, branch,
+              success: false,
+              error: error.message,
+              originalBranch,
+              failType: 'cherry-pick'
+            })
+          }
+          failRecorded = true
+          break
         }
       }
       
-      results.push({
-        repoPath,
-        branch,
-        success: true,
-        commits: pickedCommits,
-        originalBranch
-      })
+      // 7. Cherry-pick 成功后立即推送该分支
+      if (cherryPickSuccess) {
+        results.push({
+          repoPath, branch,
+          success: true,
+          commits: pickedCommits,
+          originalBranch,
+          pushed: false
+        })
+        
+        sendLog(`${repoName}: cherry-pick 完成，开始推送 ${branch}...`, 'info')
+        try {
+          await runGitCommand(repoPath, `push origin ${branch}`, true)
+          sendLog(`${repoName}: 推送 ${branch} 成功`, 'success')
+          results[results.length - 1].pushed = true
+        } catch (pushError) {
+          sendLog(`${repoName}: 推送 ${branch} 失败: ${pushError.message}`, 'error')
+          results[results.length - 1].pushError = pushError.message
+          sendLog(`${repoName}: 保留 cherry-pick 结果，请手动推送`, 'info')
+        }
+      }
       
-      // 7. 切换回原始分支并恢复stash
-      sendLog(`${repoName}: 正在切换回原分支 ${originalBranch}`, 'info')
-      await runGitCommand(repoPath, `checkout ${originalBranch}`, true)
-      sendLog(`${repoName}: 已切换回 ${originalBranch}`, 'success')
+      // 8. 无论成功失败，都尝试切换回原始分支（确保仓库状态恢复）
+      try {
+        sendLog(`${repoName}: 正在切换回原分支 ${originalBranch}`, 'info')
+        await runGitCommand(repoPath, `checkout ${originalBranch}`, true)
+        sendLog(`${repoName}: 已切换回 ${originalBranch}`, 'success')
+      } catch (checkoutErr) {
+        sendLog(`${repoName}: 切换回原分支失败，尝试强制清理...`, 'warning')
+        try {
+          await runGitCommand(repoPath, 'reset --merge', true)
+          await runGitCommand(repoPath, `checkout ${originalBranch}`, true)
+          sendLog(`${repoName}: 强制清理后已切换回 ${originalBranch}`, 'success')
+        } catch (forceErr) {
+          sendLog(`${repoName}: 强制清理也失败: ${forceErr.message}`, 'error')
+        }
+      }
       
-      // 8. 恢复stash（不显示结果）
+      // 9. 恢复stash（静默执行，无stash时不报错）
       try {
         sendLog(`${repoName}: 正在恢复工作区状态...`, 'info')
-        await runGitCommand(repoPath, 'stash pop', false)
-        sendLog(`${repoName}: 已恢复工作区状态`, 'success')
+        await new Promise((resolve, reject) => {
+          exec('git stash pop', { cwd: repoPath, encoding: 'utf8' }, (error, stdout) => {
+            if (error) {
+              // stash pop 失败是正常现象（无stash可恢复），不显示红色错误
+              if (stdout && stdout.includes('No stash')) {
+                sendLog(`${repoName}: 无待恢复的stash`, 'info')
+              } else {
+                sendLog(`${repoName}: stash恢复时有冲突，请手动处理`, 'warning')
+              }
+              resolve()
+            } else {
+              sendLog(`${repoName}: 已恢复工作区状态`, 'success')
+              resolve()
+            }
+          })
+        })
       } catch (stashError) {
-        // stash可能为空或者有冲突，这很正常
-        sendLog(`${repoName}: 无需恢复stash或stash恢复时有冲突，这是正常的`, 'info')
+        // 忽略
       }
       
     } catch (error) {
-      // 不再重复输出错误信息，因为runGitCommand已经输出过了
-      
-      // 检查是否是我们自定义的错误对象
-      if (error.isErrorObject) {
-        results.push({
-          repoPath,
-          branch,
-          success: false,
-          error: error.originalError,
-          formattedAlert: error.formattedAlert,
-          originalBranch: originalBranch  // 添加原始分支信息（可能为undefined）
-        });
-      } else {
+      // 外部catch只处理意外错误（如stash/fetch失败），不重复记录cherry-pick已记录的失败
+      if (!failRecorded) {
         results.push({
           repoPath,
           branch,
           success: false,
           error: error.message,
-          originalBranch: originalBranch  // 添加原始分支信息（可能为undefined）
+          originalBranch: originalBranch,
+          failType: 'other'
         });
+      }
+      
+      // 即使外部错误也尝试恢复仓库状态
+      try {
+        if (originalBranch) {
+          await runGitCommand(repoPath, `checkout ${originalBranch}`, true)
+        }
+      } catch (e) {
+        // checkout失败，尝试强制清理
+        try {
+          await runGitCommand(repoPath, 'reset --merge', true)
+          if (originalBranch) {
+            await runGitCommand(repoPath, `checkout ${originalBranch}`, true)
+          }
+        } catch (e2) {
+          // 忽略
+        }
+      }
+      try {
+        await runGitCommand(repoPath, 'stash pop', false)
+      } catch (e) {
+        // 忽略stash错误
       }
     }
   }
   
-  // 检查是否有失败的操作
-  const hasFailures = results.some(result => !result.success)
+  // 所有目标处理完毕，检查是否有push失败的仓库，切回失败分支方便用户手动推送
+  const pushFailedResults = results.filter(r => r.success && !r.pushed)
   
-  if (hasFailures) {
-    sendLog('Cherry-pick 操作部分失败', 'error')
-    
-    // 收集所有失败结果的错误信息
-    const allErrors = results.filter(r => !r.success).map(r => r.error);
-    
-    // 如果有格式化的错误信息，将其传递给前端
-    const formattedErrors = results.filter(r => r.formattedAlert);
-    
-    return { 
-      success: false, 
-      results,
-      error: allErrors.join('\n'),
-      formattedAlerts: formattedErrors.map(r => r.formattedAlert)
+  // 按仓库分组push失败的目标
+  const repoFailedMap = {}
+  for (const r of pushFailedResults) {
+    if (!repoFailedMap[r.repoPath]) {
+      repoFailedMap[r.repoPath] = []
     }
-  } else {
-    sendLog('Cherry-pick 操作完成，等待确认推送...', 'success')
+    repoFailedMap[r.repoPath].push(r)
+  }
+  
+  for (const repoPath of Object.keys(repoFailedMap)) {
+    const failedBranches = repoFailedMap[repoPath]
+    const repoName = path.basename(repoPath)
+    
+    // 切到第一个push失败的分支
+    const firstFailed = failedBranches[0]
+    try {
+      sendLog(`${repoName}: 切换到待推送分支 ${firstFailed.branch}...`, 'info')
+      await runGitCommand(repoPath, `checkout ${firstFailed.branch}`, true)
+      sendLog(`${repoName}: 已切换到 ${firstFailed.branch}，可直接推送`, 'success')
+      
+      // 恢复stash
+      try {
+        await runGitCommand(repoPath, 'stash pop', false)
+      } catch (stashError) {
+        // 忽略stash错误
+      }
+      
+      // 如果同一仓库有多个分支push失败，提醒用户
+      if (failedBranches.length > 1) {
+        const otherBranches = failedBranches.slice(1).map(r => r.branch).join(', ')
+        sendLog(`${repoName}: 注意！还有 ${failedBranches.length - 1} 个分支也有待推送的提交: ${otherBranches}`, 'warning')
+      }
+    } catch (checkoutError) {
+      sendLog(`${repoName}: 切换到 ${firstFailed.branch} 失败: ${checkoutError.message}`, 'error')
+    }
+  }
+  
+  // 统计结果
+  const successCount = results.filter(r => r.success && r.pushed).length
+  const pushFailCount = results.filter(r => r.success && !r.pushed).length
+  const cherryPickFailCount = results.filter(r => !r.success).length
+  
+  if (cherryPickFailCount === 0 && pushFailCount === 0) {
+    sendLog('Cherry-pick 和推送全部完成!', 'success')
     return { success: true, results }
+  } else {
+    sendLog(`执行完成: ${successCount} 成功, ${pushFailCount} 推送失败, ${cherryPickFailCount} cherry-pick失败`, 'warning')
+    return { 
+      success: true,  // 执行流程完成，只是部分目标失败
+      results,
+      hasFailures: true
+    }
   }
 })
 

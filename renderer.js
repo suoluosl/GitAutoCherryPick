@@ -209,9 +209,9 @@ function updateTargetList() {
       const targetRepo = state.repos.find(r => r.path === target.repoPath);
       const branchOptions = targetRepo ?
         (targetRepo.branches || []).map(branch =>
-          `<option value="${branch}" ${branch === target.branch ? 'selected' : ''}>${branch}</option>`
+          branchOptionHtml(branch, branch === target.branch)
         ).join('') :
-        (target.branch ? `<option value="${target.branch}" selected>${target.branch}</option>` : '');
+        (target.branch ? branchOptionHtml(target.branch, true) : '');
       return `
         <div class="target-item" data-index="${index}">
           <div class="panel-row">
@@ -258,13 +258,18 @@ function bindTargetEvents() {
         state.targets[index].repoPath = repoPath;
         state.targets[index].repoName = repo ? repo.name : repoPath;
         
-        // 每次都从Git实时获取分支列表，不使用缓存
+        // 每次都从Git实时获取分支列表，同时更新缓存
         const branchSelect = select.closest('.target-item').querySelector('.target-branch-select');
         if (window.electronAPI) {
           showLoading('正在获取分支列表...');
           window.electronAPI.getBranches(repoPath).then(branches => {
             hideLoading();
             updateBranchDropdown(branchSelect, branches);
+            // 更新仓库的分支缓存，确保重新渲染时不丢失新分支
+            const repoIndex = state.repos.findIndex(r => r.path === repoPath);
+            if (repoIndex !== -1) {
+              state.repos[repoIndex].branches = branches;
+            }
             log(`✅ 已获取 ${branches.length} 个分支 from ${repo ? repo.name : repoPath}`, 'success');
           }).catch(error => {
             hideLoading();
@@ -331,11 +336,18 @@ function updateBranchDropdown(selectElement, branches) {
     return;
   }
   
-  const options = branches.map(branch => 
-    `<option value="${branch}">${branch}</option>`
-  ).join('');
+  const options = branches.map(branch => branchOptionHtml(branch)).join('');
   
   selectElement.innerHTML = `<option value="">选择分支...</option>${options}`;
+}
+
+function branchOptionHtml(branch, selected = false) {
+  const maxDisplayLen = 30;
+  const displayText = branch.length > maxDisplayLen
+    ? branch.substring(0, maxDisplayLen - 3) + '...'
+    : branch;
+  const sel = selected ? ' selected' : '';
+  return `<option value="${branch}"${sel} title="${branch}">${displayText}</option>`;
 }
 
 // ============== 选择状态管理 ==============
@@ -565,6 +577,11 @@ elements.sourceRepo.addEventListener('change', async (e) => {
         const branches = await window.electronAPI.getBranches(state.sourceRepo);
         hideLoading();
         updateBranchDropdown(elements.sourceBranch, branches);
+        // 更新仓库的分支缓存，确保重新渲染时不丢失新分支
+        const repoIndex = state.repos.findIndex(r => r.path === state.sourceRepo);
+        if (repoIndex !== -1) {
+          state.repos[repoIndex].branches = branches;
+        }
         const repo = state.repos.find(r => r.path === state.sourceRepo);
         log(`✅ 已获取 ${branches.length} 个分支 from ${repo ? repo.name : state.sourceRepo}`, 'success');
       } catch (error) {
@@ -983,6 +1000,7 @@ async function executeCherryPick() {
   
   if (!window.electronAPI) {
     // 模拟执行
+    const mockResults = [];
     for (const target of state.targets) {
       updateLoadingText(`正在处理 ${target.repoName}...`);
       
@@ -1010,14 +1028,25 @@ async function executeCherryPick() {
         await sleep(300);
         log(`${target.repoName}: cherry-pick ${hash.slice(0, 7)} 成功`, 'success');
       }
+      
+      // 模拟推送
+      logCmd(`git push origin ${target.branch}`);
+      await sleep(500);
+      log(`${target.repoName}: 推送 ${target.branch} 成功`, 'success');
+      
+      mockResults.push({
+        repoPath: target.repoPath,
+        branch: target.branch,
+        success: true,
+        pushed: true
+      });
     }
     
     hideLoading();
     // 执行结束后恢复日志状态
     restoreLogState();
-    log('全部完成，等待确认推送...', 'success');
-    renderPushConfirmModal();
-    showModal('modal-push');
+    log('全部完成!', 'success');
+    renderCompletionSummary(mockResults);
     return;
   }
   
@@ -1033,113 +1062,192 @@ async function executeCherryPick() {
   // 执行结束后恢复日志状态
   restoreLogState();
   
-  if (result.success) {
-    renderPushConfirmModal();
-    showModal('modal-push');
-  } else {
-    // 处理错误情况
-    
-    if (result.conflict) {
-      try {
-        showConflictResolutionDialog(result.errorAlert, result.repoPath, result.originalBranch);
-      } catch (dialogError) {
-        console.error('显示自定义弹窗失败:', dialogError);
-        alert(result.errorAlert);
-      }
-      return;
+  // 显示执行结果摘要（包括成功和失败的目标）
+  renderCompletionSummary(result.results);
+}
+
+function renderCompletionSummary(results) {
+  // 统计执行结果
+  const successCount = results.filter(r => r.success && r.pushed).length;
+  const pushFailCount = results.filter(r => r.success && !r.pushed).length;
+  const failCount = results.filter(r => !r.success).length;
+  
+  log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━', 'info');
+  log(`执行结果摘要:`, 'info');
+  
+  results.forEach(r => {
+    const repoName = r.repoPath ? r.repoPath.split(/[\\/]/).pop() : 'unknown';
+    if (r.success && r.pushed) {
+      log(`  ✅ ${repoName} / ${r.branch} - 成功`, 'success');
+    } else if (r.success && !r.pushed) {
+      log(`  ⚠️ ${repoName} / ${r.branch} - cherry-pick 成功但推送失败，已保留结果，请自行推送`, 'warning');
     } else {
-      // 非冲突错误，使用自定义弹窗显示详细信息
-      let errorMessage;
-      let repoPath = null;
-      let originalBranch = null;
-      
-      // 优先使用主进程提供的格式化错误信息
-      if (result.errorAlert) {
-        errorMessage = result.errorAlert;
-        // 尝试从结果中获取仓库信息用于恢复工作区
-        if (result.results && result.results.length > 0) {
-          const firstResult = result.results[0];
-          repoPath = firstResult.repoPath;
-          originalBranch = firstResult.originalBranch;
-        }
-      } else if (result.results && result.results.some(r => r.formattedAlert)) {
-        const failedResult = result.results.find(r => r.formattedAlert);
-        errorMessage = failedResult.formattedAlert;
-        repoPath = failedResult.repoPath;
-        originalBranch = failedResult.originalBranch;
-      } else {
-        // 回退到原有的错误处理逻辑
-        if (result.error || (result.results && result.results.some(r => !r.success))) {
-          // 收集所有可用的错误信息
-          let errorDetails = '';
-          if (result.error) {
-            errorDetails = result.error;
-          } else if (result.results) {
-            const failedResults = result.results.filter(r => !r.success);
-            errorDetails = failedResults.map(r => 
-              `仓库 ${path.basename(r.repoPath)}: ${r.error || '操作失败'}`
-            ).join('\n');
-          } else {
-            errorDetails = '未提供具体错误信息';
-          }
-          
-          errorMessage = `Git操作执行失败
-
-${errorDetails}
-
-请检查【执行日志】中的错误信息并修正后重试`;
-          
-          // 尝试获取仓库信息
-          if (result.results && result.results.length > 0) {
-            const firstResult = result.results[0];
-            repoPath = firstResult.repoPath;
-            originalBranch = firstResult.originalBranch;
-          }
-        } else {
-          errorMessage = `操作失败
-
-返回结果: ${JSON.stringify(result)}
-
-请检查日志获取更多信息`;
-        }
-      }
-      
-      // 显示自定义错误弹窗
+      const failType = r.failType === 'conflict' ? '冲突' : '失败';
+      // 解析错误信息
+      let errorMsg = r.error || '未知原因';
       try {
-        if (repoPath && originalBranch) {
-          showErrorResolutionDialog(errorMessage, repoPath, originalBranch);
-        } else {
-          // 如果没有仓库信息，使用普通的alert作为后备
-          alert(errorMessage);
-        }
-      } catch (dialogError) {
-        console.error('显示自定义错误弹窗失败:', dialogError);
-        alert(errorMessage);
+        const parsed = JSON.parse(errorMsg);
+        errorMsg = parsed.stderr || parsed.error || parsed.stdout || errorMsg;
+      } catch (e) {
+        // 不是JSON，直接使用
       }
-      
-      // 在日志区域显示详细的错误信息
-      log('❌ Git操作执行失败！', 'error');
-      log('详细错误信息:', 'error');
-      // 显示具体失败的仓库信息
-      if (result.results) {
-        result.results.forEach(r => {
-          if (!r.success) {
-            log(`仓库 ${path.basename(r.repoPath)} 操作失败: ${r.error}`, 'error');
-          }
-        });
-      }
-      log('请检查上述错误信息并修正后重试', 'warning');
+      // 取第一行简要信息
+      const firstLine = errorMsg.split('\n').filter(l => l.trim())[0] || errorMsg;
+      log(`  ❌ ${repoName} / ${r.branch} - ${failType}: ${firstLine}`, 'error');
     }
+  });
+  
+  log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━', 'info');
+  
+  if (failCount === 0 && pushFailCount === 0) {
+    log(`全部完成! ${successCount} 个目标已成功应用并推送`, 'success');
+    // 全部成功也弹窗确认
+    showCompletionDialog(results, successCount, pushFailCount, failCount);
+  } else {
+    const msgs = [];
+    if (successCount > 0) msgs.push(`${successCount} 个成功`);
+    if (pushFailCount > 0) msgs.push(`${pushFailCount} 个待推送`);
+    if (failCount > 0) msgs.push(`${failCount} 个失败`);
+    log(`执行结果: ${msgs.join(', ')}`, 'warning');
+    if (pushFailCount > 0) {
+      // 检查同一仓库是否有多个分支push失败
+      const pushFailed = results.filter(r => r.success && !r.pushed);
+      const repoMap = {};
+      pushFailed.forEach(r => {
+        if (!repoMap[r.repoPath]) repoMap[r.repoPath] = [];
+        repoMap[r.repoPath].push(r.branch);
+      });
+      for (const repoPath of Object.keys(repoMap)) {
+        const repoName = repoPath.split(/[\\/]/).pop();
+        const branches = repoMap[repoPath];
+        if (branches.length > 1) {
+          log(`⚠️ ${repoName} 有 ${branches.length} 个分支待推送: ${branches.join(', ')}`, 'warning');
+          log(`  当前已切到 ${branches[0]}，推送后请切换处理其他分支`, 'info');
+        } else {
+          log(`已切到 ${repoName} / ${branches[0]}，可直接推送`, 'info');
+        }
+      }
+    }
+    if (failCount > 0) {
+      log(`失败的目标请使用 UGit 手动处理`, 'info');
+    }
+    // 有失败时弹出提示框，确保用户注意到
+    showCompletionDialog(results, successCount, pushFailCount, failCount);
   }
 }
 
 function renderPushConfirmModal() {
-  document.getElementById('push-results').innerHTML = 
-    state.targets.map(t => `
-      <div class="confirm-target" style="color: #4caf50;">
-        ${t.repoName} / ${t.branch} - ${state.selectedCommits.length} commits 已应用
-      </div>
-    `).join('');
+  // 保留函数以兼容旧代码调用，实际不再使用
+}
+
+// 执行完成提示对话框（有失败时弹出）
+function showCompletionDialog(results, successCount, pushFailCount, failCount) {
+  try {
+    const dialog = document.createElement('div');
+    dialog.id = 'completion-dialog';
+    dialog.style.cssText = `
+      position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+      background: rgba(0,0,0,0.7); display: flex; justify-content: center;
+      align-items: center; z-index: 2000;
+    `;
+
+    const content = document.createElement('div');
+    content.style.cssText = `
+      background: #2d2d2d; border-radius: 8px; padding: 24px;
+      max-width: 600px; width: 90%; max-height: 80vh; overflow-y: auto;
+      box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+    `;
+
+    // 标题
+    const allSuccess = failCount === 0 && pushFailCount === 0;
+    const title = document.createElement('div');
+    title.style.cssText = `color:${allSuccess ? '#4caf50' : '#ff9800'};font-size:18px;font-weight:bold;margin-bottom:16px;text-align:center;`;
+    title.textContent = allSuccess ? '✅ 全部完成' : '⚠️ 执行完成 - 部分目标失败';
+
+    // 结果列表
+    const listDiv = document.createElement('div');
+    listDiv.style.cssText = `
+      margin-bottom: 20px; background: #1e1e1e; border-radius: 4px;
+      padding: 12px; border: 1px solid #333; max-height: 300px; overflow-y: auto;
+    `;
+
+    results.forEach(r => {
+      const repoName = r.repoPath ? r.repoPath.split(/[\\/]/).pop() : 'unknown';
+      const item = document.createElement('div');
+      item.style.cssText = 'padding:8px 10px;border-bottom:1px solid #333;';
+
+      if (r.success && r.pushed) {
+        item.innerHTML = `<span style="color:#4caf50;">✅</span> ${repoName} / ${r.branch} <span style="color:#4caf50;font-size:12px;">成功</span>`;
+      } else if (r.success && !r.pushed) {
+        item.innerHTML = `<span style="color:#ffa726;">⚠️</span> ${repoName} / ${r.branch} <span style="color:#ffa726;font-size:12px;">cherry-pick成功，推送失败 - 请自行推送</span>`;
+      } else {
+        const failType = r.failType === 'conflict' ? '冲突' : '失败';
+        // 解析错误信息，提取可读内容
+        let errorMsg = r.error || '未知原因';
+        try {
+          const parsed = JSON.parse(errorMsg);
+          errorMsg = parsed.stderr || parsed.error || parsed.stdout || errorMsg;
+        } catch (e) {
+          // 不是JSON，直接使用
+        }
+        // 处理换行符，取第一行作为简要信息
+        const firstLine = errorMsg.split('\n').filter(l => l.trim())[0] || errorMsg;
+        item.innerHTML = `<span style="color:#f44336;">❌</span> ${repoName} / ${r.branch} <span style="color:#f44336;font-size:12px;">${failType}: ${firstLine}</span>`;
+      }
+      listDiv.appendChild(item);
+    });
+
+    // 提示
+    const hint = document.createElement('div');
+    hint.style.cssText = `
+      color:${allSuccess ? '#4caf50' : '#4fc3f7'}; font-size:13px; margin-bottom:20px; padding:10px;
+      background:${allSuccess ? 'rgba(76,175,80,0.1)' : 'rgba(79,195,247,0.1)'}; border-radius:4px; 
+      border-left:3px solid ${allSuccess ? '#4caf50' : '#4fc3f7'};
+    `;
+    if (allSuccess) {
+      hint.innerHTML = `✅ ${successCount} 个目标已全部成功应用并推送到远程`;
+    } else {
+      const hints = [];
+      if (pushFailCount > 0) hints.push('• 推送失败的分支已保留 cherry-pick 结果，已切到失败分支，可直接推送');
+      if (failCount > 0) hints.push('• Cherry-pick 失败的目标请使用 UGit 手动处理（本地仓库已恢复原状态）');
+      hint.innerHTML = hints.join('<br>');
+    }
+
+    // 关闭按钮
+    const closeBtn = document.createElement('button');
+    closeBtn.textContent = '我知道了';
+    closeBtn.style.cssText = `
+      display:block; margin:0 auto; padding:12px 32px; background:#4caf50;
+      color:white; border:none; border-radius:4px; cursor:pointer; font-size:16px; font-weight:bold;
+    `;
+    closeBtn.onclick = () => document.body.removeChild(dialog);
+
+    content.appendChild(title);
+    content.appendChild(listDiv);
+    content.appendChild(hint);
+    content.appendChild(closeBtn);
+    dialog.appendChild(content);
+    
+    // 阻止点击遮罩层关闭弹窗，强制用户点击按钮
+    dialog.addEventListener('click', (e) => {
+      if (e.target === dialog) e.stopPropagation();
+    });
+    // 阻止ESC键关闭
+    const escHandler = (e) => {
+      if (e.key === 'Escape') e.preventDefault();
+    };
+    document.addEventListener('keydown', escHandler);
+    // 关闭时移除监听
+    const origClose = closeBtn.onclick;
+    closeBtn.onclick = (e) => {
+      document.removeEventListener('keydown', escHandler);
+      if (origClose) origClose(e);
+    };
+    
+    document.body.appendChild(dialog);
+  } catch (error) {
+    console.error('showCompletionDialog 执行出错:', error);
+  }
 }
 
 document.getElementById('btn-confirm-push').addEventListener('click', async () => {

@@ -1,6 +1,6 @@
 {
   "name": "git-auto-cherry-pick",
-  "version": "1.0.2",
+  "version": "1.0.4",
   "description": "Git多分支批量 Cherry-pick 自动化工具",
   "main": "main.js",
   "scripts": {

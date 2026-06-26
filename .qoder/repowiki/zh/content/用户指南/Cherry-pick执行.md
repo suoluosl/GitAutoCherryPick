@@ -8,8 +8,14 @@
 - [index.html](file://index.html)
 - [styles.css](file://styles.css)
 - [package.json](file://package.json)
-- [用户使用说明.txt](file://用户使用说明.txt)
 </cite>
+
+## 更新摘要
+**变更内容**
+- 更新了故障排除指南，增加了关于执行失败时分支状态的详细说明
+- 增强了错误处理系统的描述，特别是部分失败情况的处理机制
+- 补充了工作区恢复功能的详细说明
+- 完善了冲突处理和状态管理的用户指导
 
 ## 目录
 1. [简介](#简介)
@@ -36,22 +42,22 @@ Main[主进程]
 IPC[IPC通信]
 Git[Git操作]
 Utils[工具函数]
-end
+End
 subgraph "预加载 (preload.js)"
 Bridge[安全桥接]
 Expose[API暴露]
-end
+End
 subgraph "渲染进程 (renderer.js)"
 UI[用户界面]
 Events[事件处理]
 State[状态管理]
-end
+End
 subgraph "前端资源"
 HTML[index.html]
 CSS[styles.css]
 Assets[静态资源]
-end
-end
+End
+End
 Main --> IPC
 IPC --> Expose
 Expose --> UI
@@ -62,14 +68,14 @@ Main --> Utils
 ```
 
 **图表来源**
-- [main.js](file://main.js#L1-L1066)
-- [renderer.js](file://renderer.js#L1-L1834)
-- [preload.js](file://preload.js#L1-L30)
+- [main.js:1-1088](file://main.js#L1-L1088)
+- [renderer.js:1-2120](file://renderer.js#L1-L2120)
+- [preload.js:1-30](file://preload.js#L1-L30)
 
 **章节来源**
-- [main.js](file://main.js#L1-L100)
-- [renderer.js](file://renderer.js#L1-L100)
-- [preload.js](file://preload.js#L1-L30)
+- [main.js:1-100](file://main.js#L1-L100)
+- [renderer.js:1-100](file://renderer.js#L1-L100)
+- [preload.js:1-30](file://preload.js#L1-L30)
 
 ## 核心组件
 该应用程序由以下核心组件构成：
@@ -91,9 +97,9 @@ Main --> Utils
 - **API 封装**: 提供统一的 API 接口，隐藏底层实现细节
 
 **章节来源**
-- [main.js](file://main.js#L96-L148)
-- [renderer.js](file://renderer.js#L3-L25)
-- [preload.js](file://preload.js#L4-L29)
+- [main.js:96-148](file://main.js#L96-L148)
+- [renderer.js:3-25](file://renderer.js#L3-L25)
+- [preload.js:4-29](file://preload.js#L4-L29)
 
 ## 架构概览
 应用程序采用客户端-服务器架构，其中主进程充当服务器端，渲染进程作为客户端：
@@ -120,9 +126,9 @@ Note over Main,Git : 异步执行，不阻塞UI线程
 ```
 
 **图表来源**
-- [main.js](file://main.js#L110-L148)
-- [renderer.js](file://renderer.js#L1794-L1804)
-- [preload.js](file://preload.js#L16-L23)
+- [main.js:110-148](file://main.js#L110-L148)
+- [renderer.js:1794-1804](file://renderer.js#L1794-L1804)
+- [preload.js:16-23](file://preload.js#L16-L23)
 
 ## 详细组件分析
 
@@ -152,12 +158,12 @@ Return --> End
 ```
 
 **图表来源**
-- [main.js](file://main.js#L110-L148)
-- [main.js](file://main.js#L150-L313)
+- [main.js:110-148](file://main.js#L110-L148)
+- [main.js:150-313](file://main.js#L150-L313)
 
 **章节来源**
-- [main.js](file://main.js#L110-L148)
-- [main.js](file://main.js#L150-L313)
+- [main.js:110-148](file://main.js#L110-L148)
+- [main.js:150-313](file://main.js#L150-L313)
 
 ### 自动工作区管理
 系统实现了完整的自动工作区管理功能，确保操作的安全性和可靠性：
@@ -184,10 +190,10 @@ BackupMethod --> SwitchBranch
 ```
 
 **图表来源**
-- [main.js](file://main.js#L316-L430)
+- [main.js:316-430](file://main.js#L316-L430)
 
 **章节来源**
-- [main.js](file://main.js#L316-L430)
+- [main.js:316-430](file://main.js#L316-L430)
 
 ### 冲突处理系统
 系统提供了强大的冲突处理能力，支持多种冲突解决策略：
@@ -203,8 +209,8 @@ BackupMethod --> SwitchBranch
 - **继续执行**: 解决冲突后自动继续 cherry-pick 操作
 
 **章节来源**
-- [main.js](file://main.js#L725-L894)
-- [renderer.js](file://renderer.js#L1334-L1504)
+- [main.js:725-894](file://main.js#L725-L894)
+- [renderer.js:1334-1504](file://renderer.js#L1334-L1504)
 
 ### 用户界面系统
 渲染进程提供了直观易用的用户界面：
@@ -231,12 +237,12 @@ stateDiagram-v2
 ```
 
 **图表来源**
-- [index.html](file://index.html#L82-L154)
-- [renderer.js](file://renderer.js#L968-L1133)
+- [index.html:82-154](file://index.html#L82-L154)
+- [renderer.js:968-1133](file://renderer.js#L968-L1133)
 
 **章节来源**
-- [index.html](file://index.html#L1-L353)
-- [renderer.js](file://renderer.js#L968-L1133)
+- [index.html:1-353](file://index.html#L1-L353)
+- [renderer.js:968-1133](file://renderer.js#L968-L1133)
 
 ## 依赖关系分析
 
@@ -257,12 +263,12 @@ Preload --> IpcRenderer[ipcRenderer]
 ```
 
 **图表来源**
-- [main.js](file://main.js#L1-L5)
-- [renderer.js](file://renderer.js#L1-L10)
-- [preload.js](file://preload.js#L1-L3)
+- [main.js:1-5](file://main.js#L1-L5)
+- [renderer.js:1-10](file://renderer.js#L1-L10)
+- [preload.js:1-3](file://preload.js#L1-L3)
 
 **章节来源**
-- [package.json](file://package.json#L79-L84)
+- [package.json:79-84](file://package.json#L79-L84)
 
 ## 性能考量
 系统在设计时充分考虑了性能优化：
@@ -308,7 +314,28 @@ Preload --> IpcRenderer[ipcRenderer]
 3. 手动解决复杂的冲突
 4. 继续执行 cherry-pick 操作
 
-#### 3. 性能问题
+#### 3. 部分失败情况
+**症状**: 部分仓库操作成功，部分失败
+**原因**:
+- 不同仓库的代码状态不一致
+- 网络连接不稳定
+- 权限差异
+
+**解决方案**:
+1. 查看失败仓库的具体错误信息
+2. 检查每个仓库的分支状态和权限
+3. 逐个修复问题后重新执行
+4. 使用工作区恢复功能回到操作前状态
+
+#### 4. 分支状态异常
+**症状**: 操作后分支状态混乱，无法确定当前状态
+**解决方案**:
+1. 使用工作区恢复功能自动恢复到操作前状态
+2. 手动检查分支状态：`git status --porcelain`
+3. 查看分支历史：`git log --oneline -10`
+4. 必要时使用 `git cherry-pick --abort` 中止操作
+
+#### 5. 性能问题
 **症状**: 操作执行缓慢
 **原因**:
 - 远程仓库过大
@@ -321,7 +348,7 @@ Preload --> IpcRenderer[ipcRenderer]
 3. 关闭不必要的应用程序
 4. 清理本地缓存
 
-#### 4. 资源占用过高
+#### 6. 资源占用过高
 **症状**: CPU 或内存占用过高
 **原因**:
 - 大型仓库操作
@@ -340,9 +367,34 @@ Preload --> IpcRenderer[ipcRenderer]
 3. **检查系统状态**: 确保 Git 和相关工具正常安装
 4. **验证权限设置**: 确保对目标仓库有适当的访问权限
 
+### 工作区恢复机制
+系统提供了完善的分支状态管理功能：
+
+#### 自动恢复流程
+1. **中止 cherry-pick**: `git cherry-pick --abort`
+2. **检查工作区状态**: `git status --porcelain`
+3. **切换回原始分支**: `git checkout <originalBranch>`
+4. **恢复 stash**: `git stash pop`
+
+#### 手动恢复步骤
+如果自动恢复失败，可以手动执行：
+```bash
+# 检查当前状态
+git status --porcelain
+
+# 中止操作
+git cherry-pick --abort
+
+# 切换回原始分支
+git checkout <originalBranch>
+
+# 恢复工作区
+git stash pop
+```
+
 **章节来源**
-- [main.js](file://main.js#L150-L313)
-- [renderer.js](file://renderer.js#L1108-L1131)
+- [main.js:150-313](file://main.js#L150-L313)
+- [renderer.js:1108-1131](file://renderer.js#L1108-L1131)
 
 ## 结论
 Git Auto Cherry-Pick 提供了一个功能完整、用户友好的工具，能够显著提高 Git cherry-pick 操作的效率和安全性。其核心优势包括：
@@ -353,3 +405,5 @@ Git Auto Cherry-Pick 提供了一个功能完整、用户友好的工具，能�
 4. **扩展性强**: 支持配置管理和批量操作
 
 该工具特别适用于需要在多个仓库和分支之间批量应用提交的开发场景，能够有效减少人工操作的错误率，提高开发效率。通过合理使用该工具，开发者可以更加专注于代码质量而非繁琐的 Git 操作。
+
+**更新** 本次更新增强了对部分失败情况和分支状态管理的指导，帮助用户更好地理解和处理复杂的操作场景。

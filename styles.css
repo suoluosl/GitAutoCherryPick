@@ -275,6 +275,8 @@ body {
 
 .panel-row select {
   flex: 1;
+  min-width: 0;
+  width: 0;
   padding: 8px 12px;
   background: #2d2d2d;
   border: 1px solid #3d3d3d;

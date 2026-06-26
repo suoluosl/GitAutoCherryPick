@@ -1,5 +1,9 @@
 # Electron构建相关
 dist/
+release/win-unpacked/
+release/.icon-ico/
+release/builder-debug.yml
+release/builder-effective-config.yaml
 
 # Node.js依赖
 node_modules/
