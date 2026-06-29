@@ -987,6 +987,14 @@ async function executeCherryPick() {
   showLoading('正在执行 Cherry-pick...');
   log('开始执行 Cherry-pick...', 'info');
   
+  // 按时间升序排列提交（最早的先 cherry-pick，避免依赖顺序错误）
+  state.selectedCommits.sort((a, b) => {
+    const ca = state.allCommits.find(c => c.hash === a)
+    const cb = state.allCommits.find(c => c.hash === b)
+    if (ca && cb) return new Date(ca.date) - new Date(cb.date)
+    return 0
+  })
+  
   // 记录执行前的日志展开状态
   state.logWasExpandedBeforeExecution = state.isLogExpanded;
   
@@ -1091,9 +1099,12 @@ function renderCompletionSummary(results) {
       } catch (e) {
         // 不是JSON，直接使用
       }
-      // 取第一行简要信息
-      const firstLine = errorMsg.split('\n').filter(l => l.trim())[0] || errorMsg;
-      log(`  ❌ ${repoName} / ${r.branch} - ${failType}: ${firstLine}`, 'error');
+      // 取前几行信息，避免被截断
+      const lines = errorMsg.split('\n').filter(l => l.trim());
+      const displayLines = lines.slice(0, 4);
+      const displayText = displayLines.join(' | ');
+      const summary = lines.length > 4 ? `${displayText} | ...` : displayText;
+      log(`  ❌ ${repoName} / ${r.branch} - ${failType}: ${summary}`, 'error');
     }
   });
   
@@ -1190,9 +1201,12 @@ function showCompletionDialog(results, successCount, pushFailCount, failCount) {
         } catch (e) {
           // 不是JSON，直接使用
         }
-        // 处理换行符，取第一行作为简要信息
-        const firstLine = errorMsg.split('\n').filter(l => l.trim())[0] || errorMsg;
-        item.innerHTML = `<span style="color:#f44336;">❌</span> ${repoName} / ${r.branch} <span style="color:#f44336;font-size:12px;">${failType}: ${firstLine}</span>`;
+        // 显示更多错误行，避免被截断隐藏关键信息
+        const lines = errorMsg.split('\n').filter(l => l.trim());
+        const displayLines = lines.slice(0, 4);
+        let displayText = displayLines.join(' | ');
+        if (lines.length > 4) displayText += ' | ...';
+        item.innerHTML = `<span style="color:#f44336;">❌</span> ${repoName} / ${r.branch} <span style="color:#f44336;font-size:12px;">${failType}: ${displayText}</span>`;
       }
       listDiv.appendChild(item);
     });
@@ -1210,6 +1224,7 @@ function showCompletionDialog(results, successCount, pushFailCount, failCount) {
       const hints = [];
       if (pushFailCount > 0) hints.push('• 推送失败的分支已保留 cherry-pick 结果，已切到失败分支，可直接推送');
       if (failCount > 0) hints.push('• Cherry-pick 失败的目标请使用 UGit 手动处理（本地仓库已恢复原状态）');
+      hints.push('💡 具体错误详情请打开log窗口查看');
       hint.innerHTML = hints.join('<br>');
     }
 

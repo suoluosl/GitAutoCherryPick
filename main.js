@@ -737,8 +737,8 @@ ipcMain.handle('git:cherryPick', async (event, options) => {
       sendLog(`${repoName}: 保存当前状态...`, 'info')
       originalBranch = await runGitCommand(repoPath, 'rev-parse --abbrev-ref HEAD')
       
-      // 2. Stash 当前修改（不显示结果）
-      await runGitCommand(repoPath, 'stash', false)
+      // 2. Stash 当前修改（包含未跟踪文件，不显示结果）
+      await runGitCommand(repoPath, 'stash --include-untracked', false)
       sendLog(`${repoName}: 已保存工作区`, 'success')
       
       // 3. Fetch 最新代码
@@ -870,16 +870,23 @@ ipcMain.handle('git:cherryPick', async (event, options) => {
       // 9. 恢复stash（静默执行，无stash时不报错）
       try {
         sendLog(`${repoName}: 正在恢复工作区状态...`, 'info')
-        await new Promise((resolve, reject) => {
+        await new Promise((resolve) => {
           exec('git stash pop', { cwd: repoPath, encoding: 'utf8' }, (error, stdout) => {
             if (error) {
-              // stash pop 失败是正常现象（无stash可恢复），不显示红色错误
               if (stdout && stdout.includes('No stash')) {
                 sendLog(`${repoName}: 无待恢复的stash`, 'info')
               } else {
-                sendLog(`${repoName}: stash恢复时有冲突，请手动处理`, 'warning')
+                // stash pop 产生了冲突标记，立即撤销
+                sendLog(`${repoName}: stash恢复时有冲突，正在撤销...`, 'warning')
+                exec('git reset --merge', { cwd: repoPath }, (err2) => {
+                  if (err2) {
+                    sendLog(`${repoName}: 撤销冲突失败，请手动处理`, 'error')
+                  } else {
+                    sendLog(`${repoName}: 已撤销stash恢复，工作区已清理`, 'info')
+                  }
+                  resolve()
+                })
               }
-              resolve()
             } else {
               sendLog(`${repoName}: 已恢复工作区状态`, 'success')
               resolve()
@@ -920,10 +927,83 @@ ipcMain.handle('git:cherryPick', async (event, options) => {
         }
       }
       try {
-        await runGitCommand(repoPath, 'stash pop', false)
+        await new Promise((resolve) => {
+          exec('git stash pop', { cwd: repoPath, encoding: 'utf8' }, (error, stdout) => {
+            if (error) {
+              if (stdout && stdout.includes('No stash')) {
+                sendLog(`${repoName}: 无待恢复的stash`, 'info')
+              } else {
+                // stash pop 产生了冲突标记，立即撤销
+                sendLog(`${repoName}: stash恢复时有冲突，正在撤销...`, 'warning')
+                exec('git reset --merge', { cwd: repoPath }, (err2) => {
+                  if (err2) {
+                    sendLog(`${repoName}: 撤销冲突失败，请手动处理`, 'error')
+                  } else {
+                    sendLog(`${repoName}: 已撤销stash恢复，工作区已清理`, 'info')
+                  }
+                  resolve()
+                })
+              }
+            } else {
+              sendLog(`${repoName}: 已恢复工作区状态`, 'success')
+              resolve()
+            }
+          })
+        })
       } catch (e) {
-        // 忽略stash错误
+        // 忽略
       }
+    }
+    
+    // 10. 最终安全兜底：清理任何cherry-pick/stash残留冲突并确保回到原分支
+    try {
+      // 清理cherry-pick残留（如果有中止失败的情况）
+      try {
+        await runGitCommand(repoPath, 'cherry-pick --abort', false)
+      } catch (e) {
+        // 无进行中的cherry-pick，忽略
+      }
+      
+      // 清理工作区冲突标记（如果有 stash pop 或其它残留冲突）
+      try {
+        const status = await runGitCommand(repoPath, 'status --porcelain', false)
+        if (status && status.trim()) {
+          const hasConflict = /^(UU|AA|DD|AU|UA)/m.test(status)
+          if (hasConflict) {
+            sendLog(`${repoName}: 检测到工作区有冲突残留，正在清理...`, 'warning')
+            await runGitCommand(repoPath, 'reset --merge', false)
+            sendLog(`${repoName}: 冲突残留已清理`, 'info')
+          }
+        }
+      } catch (e) {
+        // 检查冲突失败，忽略
+      }
+      
+      // 检查当前分支并确保回到原始分支
+      if (originalBranch) {
+        try {
+          const currentBranch = await runGitCommand(repoPath, 'rev-parse --abbrev-ref HEAD', false)
+          if (currentBranch && currentBranch !== originalBranch) {
+            sendLog(`${repoName}: 检测到不在原始分支上(当前: ${currentBranch})，正在切换回 ${originalBranch}...`, 'warning')
+            try {
+              await runGitCommand(repoPath, `checkout ${originalBranch}`, true)
+              sendLog(`${repoName}: 已安全切换回 ${originalBranch}`, 'success')
+            } catch (checkoutErr) {
+              sendLog(`${repoName}: 切换失败，尝试强制恢复...`, 'warning')
+              await runGitCommand(repoPath, 'reset --merge', true)
+              await runGitCommand(repoPath, `checkout ${originalBranch}`, true)
+              sendLog(`${repoName}: 强制恢复后已切换回 ${originalBranch}`, 'success')
+            }
+          }
+        } catch (e) {
+          // rev-parse 失败，直接尝试 checkout
+          try {
+            await runGitCommand(repoPath, `checkout ${originalBranch}`, false)
+          } catch (e2) {}
+        }
+      }
+    } catch (e) {
+      // 最终兜底不出错
     }
   }
   
