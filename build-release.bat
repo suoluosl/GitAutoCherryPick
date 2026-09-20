@@ -3,21 +3,21 @@ setlocal enabledelayedexpansion
 
 :: Git Auto Cherry-Pick Build Script
 :: Usage: build-release.bat [version]
-:: Example: build-release.bat 1.0.3
+:: Example: build-release.bat 1.0.7
 
 echo ========================================
 echo   Git Auto Cherry-Pick Build Tool
 echo ========================================
 
-:: Get version parameter
-set VERSION=1.0.4
-if not "%1"=="" set VERSION=%1
-
-echo Current version: %VERSION%
-echo.
+if "%~1"=="" (
+    echo Usage: build-release.bat ^<version^>
+    echo Example: build-release.bat 1.0.7
+    exit /b 1
+)
+set "VERSION=%~1"
 
 :: Confirmation
-echo Ready to start building, version: %VERSION%
+echo Ready to build version %VERSION% as a fixed-name portable executable.
 set /p CONFIRM=Continue? (y/N): 
 if /i not "%CONFIRM%"=="y" (
     echo Operation cancelled
@@ -25,25 +25,31 @@ if /i not "%CONFIRM%"=="y" (
 )
 
 echo.
-echo Step 1: Cleaning old build files...
-if exist release rmdir /s /q release
+echo Step 1: Updating package version...
+call npm version "%VERSION%" --no-git-tag-version --allow-same-version
+if errorlevel 1 (
+    echo Version update failed. Use a valid semantic version such as 1.0.7.
+    exit /b 1
+)
+echo Version updated in package.json and package-lock.json
+
+echo.
+echo Step 2: Cleaning old build files...
+if exist "release\win-unpacked" rmdir /s /q "release\win-unpacked"
+if exist "release\.icon-ico" rmdir /s /q "release\.icon-ico"
+if exist "release\builder-debug.yml" del /q "release\builder-debug.yml"
+if exist "release\builder-effective-config.yaml" del /q "release\builder-effective-config.yaml"
 if exist dist rmdir /s /q dist
 echo Cleaned old files
 
 echo.
-echo Step 2: Ensuring build directory exists...
+echo Step 3: Ensuring build directory exists...
 if not exist "build\icons" mkdir build\icons
 echo Build directory ready
 
 echo.
-echo Step 3: Updating package.json version...
-:: Use Node.js to update version to avoid encoding issues
-node -e "const fs = require('fs'); const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8')); pkg.version = '%VERSION%'; fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2), 'utf8'); console.log('Version updated to ' + pkg.version);"
-echo Version updated to %VERSION%
-
-echo.
 echo Step 4: Executing build...
-npm run build:win
+call npm run build:win
 if errorlevel 1 (
     echo Build failed, please check error messages
     echo Tip: If you encounter permission errors, please run as administrator
@@ -69,7 +75,7 @@ echo ========================================
 echo Build completed!
 echo ========================================
 :: Show the portable exe file info
-for %%F in ("release\Git Auto Cherry-Pick %VERSION%.exe") do (
+for %%F in ("release\Git Auto Cherry-Pick.exe") do (
     if exist "%%F" (
         set SIZE_BYTES=%%~zF
         set /a SIZE_MB=!SIZE_BYTES! / 1024 / 1024

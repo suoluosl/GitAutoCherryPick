@@ -12,11 +12,10 @@
 
 ## 更新摘要
 **变更内容**
-- 重大架构重构：从批处理模式迁移到原子分支级处理模型
-- 每个目标仓库和分支独立处理，立即推送，增强错误处理和恢复机制
-- 新增工作区恢复功能，支持自动stash、自动pull、自动恢复
-- 增强冲突处理系统，提供详细的冲突检测和解决机制
-- 完善执行结果处理，包括成功确认、失败回滚、结果导出
+- 增强了提交排序机制：按时间升序排列提交，确保依赖顺序正确
+- 改进了stash操作：使用 `--include-untracked` 参数，支持未跟踪文件的自动处理
+- 新增最终安全兜底机制：10步安全恢复流程，确保仓库状态绝对安全
+- 优化了错误处理和恢复机制，提升了整体可靠性
 
 ## 目录
 1. [简介](#简介)
@@ -32,7 +31,7 @@
 ## 简介
 Git Auto Cherry-Pick 是一个基于 Electron 的桌面应用程序，专门用于自动化执行 Git cherry-pick 操作。该工具提供了完整的自动工作区管理功能，包括自动 stash、自动 pull、自动恢复等机制，能够帮助开发者高效地在多个 Git 仓库和分支之间批量应用提交。
 
-**更新** 该工具现已采用全新的原子分支级处理模型，每个目标仓库和分支独立处理，立即推送，显著提升了操作的安全性和可靠性。
+**更新** 该工具现已采用全新的原子分支级处理模型，每个目标仓库和分支独立处理，立即推送，显著提升了操作的安全性和可靠性。新增的最终安全兜底机制确保即使在极端情况下也能保证仓库状态的完整性。
 
 ## 项目结构
 该项目采用典型的 Electron 应用程序结构，包含主进程、渲染进程和预加载脚本三个主要部分：
@@ -71,8 +70,8 @@ Main --> Utils
 ```
 
 **图表来源**
-- [main.js:1-1158](file://main.js#L1-L1158)
-- [renderer.js:1-1985](file://renderer.js#L1-L1985)
+- [main.js:1-1238](file://main.js#L1-L1238)
+- [renderer.js:1-2000](file://renderer.js#L1-L2000)
 - [preload.js:1-30](file://preload.js#L1-L30)
 
 **章节来源**
@@ -89,6 +88,7 @@ Main --> Utils
 - **自动工作区管理**: 实现完整的自动 stash、pull、恢复机制
 - **错误处理系统**: 提供详细的错误信息格式化和用户友好的错误提示
 - **IPC 通信层**: 负责与渲染进程的安全通信
+- **最终安全兜底**: 10步安全恢复流程，确保仓库状态绝对安全
 
 ### 2. 渲染进程组件
 - **用户界面**: 响应式设计，支持拖拽调整日志区域大小
@@ -131,7 +131,7 @@ Note over Main,Git : 异步执行，不阻塞UI线程
 
 **图表来源**
 - [main.js:110-148](file://main.js#L110-L148)
-- [renderer.js:1794-1804](file://renderer.js#L1794-L1804)
+- [renderer.js:1918-1928](file://renderer.js#L1918-L1928)
 - [preload.js:16-23](file://preload.js#L16-L23)
 
 ## 详细组件分析
@@ -169,28 +169,95 @@ Return --> End
 - [main.js:110-148](file://main.js#L110-L148)
 - [main.js:150-313](file://main.js#L150-L313)
 
+### 增强的提交排序机制
+系统现在采用智能的提交排序策略，确保 cherry-pick 操作的依赖关系正确：
+
+#### 排序策略
+1. **时间升序排列**: 按提交日期从早到晚排序，避免依赖顺序错误
+2. **智能依赖处理**: 确保父提交先于子提交被应用
+3. **冲突预防**: 通过正确的排序顺序减少冲突发生的可能性
+
+#### 排序实现
+```mermaid
+flowchart TD
+Start([开始排序]) --> GetCommits["获取选中提交列表"]
+GetCommits --> SortByDate["按提交日期排序"]
+SortByDate --> ValidateOrder["验证依赖关系"]
+ValidateOrder --> CheckDependencies{"依赖关系正确?"}
+CheckDependencies --> |是| ApplyOrder["应用排序后的提交"]
+CheckDependencies --> |否| Reorder["重新排序以满足依赖"]
+Reorder --> ValidateOrder
+ApplyOrder --> End([排序完成])
+```
+
+**图表来源**
+- [renderer.js:990-996](file://renderer.js#L990-L996)
+
+**章节来源**
+- [renderer.js:990-996](file://renderer.js#L990-L996)
+
+### 改进的stash操作机制
+系统现在使用增强的 stash 操作，支持未跟踪文件的自动处理：
+
+#### 改进特性
+1. **包含未跟踪文件**: 使用 `--include-untracked` 参数，确保所有文件都被保存
+2. **智能恢复**: 检查工作区状态，仅在安全时恢复 stash
+3. **冲突保护**: 避免在工作区有未提交修改时恢复 stash
+
+#### 操作流程
+```mermaid
+flowchart TD
+Start([开始stash操作]) --> CheckWorkspace["检查工作区状态"]
+CheckWorkspace --> HasUntracked{"有未跟踪文件?"}
+HasUntracked --> |是| IncludeUntracked["使用 --include-untracked 参数"]
+HasUntracked --> |否| StandardStash["标准stash操作"]
+IncludeUntracked --> SaveStash["保存工作区状态"]
+StandardStash --> SaveStash
+SaveStash --> CheckStatus["检查stash状态"]
+CheckStatus --> HasStash{"有stash条目?"}
+HasStash --> |是| SafeRestore["安全恢复检查工作区"]
+HasStash --> |否| NoRestore["无需恢复"]
+SafeRestore --> WorkspaceClean{"工作区干净?"}
+WorkspaceClean --> |是| RestoreStash["恢复stash"]
+WorkspaceClean --> |否| SkipRestore["跳过恢复以保证安全"]
+RestoreStash --> End([操作完成])
+SkipRestore --> End
+NoRestore --> End
+```
+
+**图表来源**
+- [main.js:397-421](file://main.js#L397-L421)
+- [main.js:740](file://main.js#L740)
+
+**章节来源**
+- [main.js:397-421](file://main.js#L397-L421)
+- [main.js:740](file://main.js#L740)
+
 ### 原子分支级处理模型
 系统采用了全新的原子分支级处理模型，每个目标仓库和分支独立处理：
 
 #### 处理流程
 1. **保存当前分支状态**: 记录原始分支信息
-2. **自动 stash**: 保存当前工作区状态
+2. **自动 stash**: 保存当前工作区状态（包含未跟踪文件）
 3. **获取最新代码**: 执行 `git fetch origin`
 4. **切换到目标分支**: 切换到指定目标分支
 5. **拉取最新代码**: 执行 `git pull`
-6. **逐个 cherry-pick 提交**: 对每个提交执行 cherry-pick
+6. **按时间排序的 cherry-pick**: 对排序后的提交逐一执行 cherry-pick
 7. **立即推送**: cherry-pick 成功后立即推送
 8. **恢复工作区**: 切换回原始分支并恢复 stash
+9. **最终安全兜底**: 10步安全恢复流程确保状态完整
+10. **推送失败处理**: 自动切换到失败分支以便手动推送
 
 #### 错误处理机制
 ```mermaid
 flowchart TD
 Start([开始处理目标]) --> SaveState["保存原始分支状态"]
-SaveState --> Stash["执行git stash"]
+SaveState --> Stash["执行git stash --include-untracked"]
 Stash --> Fetch["执行git fetch origin"]
 Fetch --> Checkout["切换到目标分支"]
 Checkout --> Pull["执行git pull"]
-Pull --> CherryPickLoop["循环处理每个提交"]
+Pull --> SortCommits["按时间排序提交"]
+SortCommits --> CherryPickLoop["循环处理每个提交"]
 CherryPickLoop --> Success{"cherry-pick成功?"}
 Success --> |是| Push["立即推送"]
 Success --> |否| Conflict{"检测冲突?"}
@@ -205,20 +272,60 @@ PushSuccess --> |否| RecordPushError["记录推送错误"]
 RecordSuccess --> ContinueNext
 RecordPushError --> ContinueNext
 ContinueNext --> Restore["恢复工作区"]
-Restore --> End([处理完成])
+Restore --> FinalSafety["最终安全兜底"]
+FinalSafety --> End([处理完成])
 ```
 
 **图表来源**
-- [main.js:725-986](file://main.js#L725-L986)
+- [main.js:725-1008](file://main.js#L725-L1008)
 
 **章节来源**
-- [main.js:725-986](file://main.js#L725-L986)
+- [main.js:725-1008](file://main.js#L725-L1008)
+
+### 新增最终安全兜底机制
+系统引入了10步安全恢复流程，确保即使在极端情况下也能保证仓库状态的完整性：
+
+#### 安全恢复流程
+1. **清理cherry-pick残留**: 确保没有进行中的 cherry-pick 操作
+2. **检查并清理工作区冲突**: 检测并清理任何残留的冲突标记
+3. **验证当前分支状态**: 确保回到原始分支
+4. **强制恢复措施**: 如有必要，使用 `reset --merge` 进行强制恢复
+5. **最终状态确认**: 验证所有恢复操作都已完成
+6. **推送失败分支处理**: 自动切换到有推送失败的分支
+7. **stash恢复**: 安全地恢复工作区状态
+8. **多分支推送提醒**: 通知用户还有其他分支需要推送
+9. **状态统计**: 提供完整的执行结果统计
+10. **最终确认**: 确保所有操作都已正确完成
+
+#### 安全恢复实现
+```mermaid
+flowchart TD
+Start([开始安全恢复]) --> Step1["清理cherry-pick残留"]
+Step1 --> Step2["检查并清理工作区冲突"]
+Step2 --> Step3["验证当前分支状态"]
+Step3 --> Step4{"需要强制恢复?"}
+Step4 --> |是| ForceReset["执行reset --merge"]
+Step4 --> |否| Step5["检查stash状态"]
+ForceReset --> Step5
+Step5 --> Step6["最终状态确认"]
+Step6 --> Step7["推送失败分支处理"]
+Step7 --> Step8["stash恢复"]
+Step8 --> Step9["多分支推送提醒"]
+Step9 --> Step10["状态统计"]
+Step10 --> End([恢复完成])
+```
+
+**图表来源**
+- [main.js:958-1007](file://main.js#L958-L1007)
+
+**章节来源**
+- [main.js:958-1007](file://main.js#L958-L1007)
 
 ### 自动工作区管理
 系统实现了完整的自动工作区管理功能，确保操作的安全性和可靠性：
 
 #### 工作流机制
-1. **自动 stash**: 在执行任何操作前自动保存当前工作区状态
+1. **自动 stash**: 在执行任何操作前自动保存当前工作区状态（包含未跟踪文件）
 2. **自动 pull**: 获取最新代码，确保操作基于最新的代码基线
 3. **自动恢复**: 操作完成后恢复到原始工作区状态
 4. **冲突处理**: 提供智能的冲突检测和处理机制
@@ -441,17 +548,28 @@ git checkout <originalBranch>
 git stash pop
 ```
 
+#### 最终安全兜底
+系统还提供了额外的安全保障：
+1. **10步安全恢复流程**: 确保仓库状态的绝对安全
+2. **强制恢复措施**: 如有必要，使用 `reset --merge`
+3. **推送失败处理**: 自动切换到失败分支
+4. **状态验证**: 确保所有恢复操作都已完成
+
 **章节来源**
 - [main.js:150-313](file://main.js#L150-L313)
 - [renderer.js:1108-1131](file://renderer.js#L1108-L1131)
+- [main.js:958-1007](file://main.js#L958-L1007)
 
 ## 结论
 Git Auto Cherry-Pick 提供了一个功能完整、用户友好的工具，能够显著提高 Git cherry-pick 操作的效率和安全性。其核心优势包括：
 
 1. **原子分支级处理**: 每个目标仓库和分支独立处理，立即推送，提升安全性
-2. **自动化程度高**: 完全自动的工作区管理和状态恢复
-3. **错误处理完善**: 提供详细的错误信息和友好的用户提示
-4. **界面友好**: 直观的用户界面和实时的状态反馈
-5. **扩展性强**: 支持配置管理和批量操作
+2. **智能提交排序**: 按时间升序排列提交，确保依赖关系正确
+3. **增强stash操作**: 支持未跟踪文件的自动处理，提升恢复安全性
+4. **最终安全兜底**: 10步安全恢复流程，确保仓库状态的绝对安全
+5. **自动化程度高**: 完全自动的工作区管理和状态恢复
+6. **错误处理完善**: 提供详细的错误信息和友好的用户提示
+7. **界面友好**: 直观的用户界面和实时的状态反馈
+8. **扩展性强**: 支持配置管理和批量操作
 
-**更新** 本次重大架构重构引入了原子分支级处理模型，每个目标仓库和分支独立处理，立即推送，显著提升了操作的安全性和可靠性。该工具特别适用于需要在多个仓库和分支之间批量应用提交的开发场景，能够有效减少人工操作的错误率，提高开发效率。通过合理使用该工具，开发者可以更加专注于代码质量而非繁琐的 Git 操作。
+**更新** 本次重大架构重构引入了增强的提交排序机制、改进的stash操作和最终安全兜底机制，显著提升了 cherry-pick 操作的可靠性和安全性。新增的10步安全恢复流程确保即使在极端情况下也能保证仓库状态的完整性，为开发者提供了更加可靠的自动化工具。该工具特别适用于需要在多个仓库和分支之间批量应用提交的开发场景，能够有效减少人工操作的错误率，提高开发效率。通过合理使用该工具，开发者可以更加专注于代码质量而非繁琐的 Git 操作。

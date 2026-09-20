@@ -1,6 +1,6 @@
 {
   "name": "git-auto-cherry-pick",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "Git多分支批量 Cherry-pick 自动化工具",
   "main": "main.js",
   "scripts": {
@@ -15,6 +15,7 @@
   "build": {
     "appId": "com.git-auto-cherry-pick.app",
     "productName": "Git Auto Cherry-Pick",
+    "artifactName": "${productName}.${ext}",
     "directories": {
       "output": "release"
     },
@@ -29,7 +30,7 @@
       "renderer.js",
       "styles.css"
     ],
-    "compression": "maximum",
+    "compression": "store",
     "removePackageScripts": true,
     "npmRebuild": false,
     "asar": true,

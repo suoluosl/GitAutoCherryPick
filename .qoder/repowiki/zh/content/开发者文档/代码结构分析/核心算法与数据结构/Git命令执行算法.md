@@ -10,6 +10,13 @@
 - [package.json](file://package.json)
 </cite>
 
+## 更新摘要
+**变更内容**
+- 改进了stash pop的冲突处理逻辑，增强了错误检测和恢复机制
+- 新增了更安全的工作区恢复策略，避免stash内容污染
+- 增强了stash pop操作的错误处理和冲突撤销能力
+- 完善了最终安全兜底机制，确保工作区状态的一致性
+
 ## 目录
 1. [简介](#简介)
 2. [项目结构](#项目结构)
@@ -49,19 +56,19 @@ C --> A
 A --> |"IPC 调用"| B
 ```
 
-图表来源
-- [main.js](file://main.js#L1-L120)
-- [renderer.js](file://renderer.js#L1793-L1804)
-- [preload.js](file://preload.js#L1-L30)
-- [index.html](file://index.html#L1-L353)
-- [styles.css](file://styles.css#L1-L120)
+**图表来源**
+- [main.js:1-120](file://main.js#L1-L120)
+- [renderer.js:1793-1804](file://renderer.js#L1793-L1804)
+- [preload.js:1-30](file://preload.js#L1-L30)
+- [index.html:1-353](file://index.html#L1-L353)
+- [styles.css:1-120](file://styles.css#L1-L120)
 
-章节来源
-- [main.js](file://main.js#L1-L120)
-- [renderer.js](file://renderer.js#L1-L120)
-- [preload.js](file://preload.js#L1-L30)
-- [index.html](file://index.html#L1-L120)
-- [styles.css](file://styles.css#L1-L120)
+**章节来源**
+- [main.js:1-120](file://main.js#L1-L120)
+- [renderer.js:1-120](file://renderer.js#L1-L120)
+- [preload.js:1-30](file://preload.js#L1-L30)
+- [index.html:1-120](file://index.html#L1-L120)
+- [styles.css:1-120](file://styles.css#L1-L120)
 
 ## 核心组件
 - 异步命令执行：runGitCommand(repoPath, command, logCommand = true, context = {})
@@ -71,14 +78,14 @@ A --> |"IPC 调用"| B
 - IPC 暴露：preload.js 中的 electronAPI
 - UI 日志：renderer.js 中的日志渲染与 IPC 订阅
 
-章节来源
-- [main.js](file://main.js#L110-L148)
-- [main.js](file://main.js#L432-L461)
-- [main.js](file://main.js#L150-L313)
-- [main.js](file://main.js#L315-L430)
-- [preload.js](file://preload.js#L4-L29)
-- [renderer.js](file://renderer.js#L93-L109)
-- [renderer.js](file://renderer.js#L1793-L1804)
+**章节来源**
+- [main.js:110-148](file://main.js#L110-L148)
+- [main.js:432-461](file://main.js#L432-L461)
+- [main.js:150-313](file://main.js#L150-L313)
+- [main.js:315-430](file://main.js#L315-L430)
+- [preload.js:4-29](file://preload.js#L4-L29)
+- [renderer.js:93-109](file://renderer.js#L93-L109)
+- [renderer.js:1793-1804](file://renderer.js#L1793-L1804)
 
 ## 架构总览
 下面的序列图展示了从 UI 触发到 Git 命令执行、错误处理与日志反馈的完整流程。
@@ -107,12 +114,12 @@ Preload-->>UI : 显示错误弹窗/日志
 end
 ```
 
-图表来源
-- [renderer.js](file://renderer.js#L1793-L1804)
-- [preload.js](file://preload.js#L4-L29)
-- [main.js](file://main.js#L110-L148)
-- [main.js](file://main.js#L432-L461)
-- [main.js](file://main.js#L150-L313)
+**图表来源**
+- [renderer.js:1793-1804](file://renderer.js#L1793-L1804)
+- [preload.js:4-29](file://preload.js#L4-L29)
+- [main.js:110-148](file://main.js#L110-L148)
+- [main.js:432-461](file://main.js#L432-L461)
+- [main.js:150-313](file://main.js#L150-L313)
 
 ## 详细组件分析
 
@@ -133,8 +140,8 @@ end
   - 上下文合并，便于后续错误格式化
   - 日志与错误分离，便于 UI 展示
 
-章节来源
-- [main.js](file://main.js#L110-L148)
+**章节来源**
+- [main.js:110-148](file://main.js#L110-L148)
 
 ### runGitCommandSync 同步执行算法
 - 输入参数
@@ -150,8 +157,8 @@ end
   - 同步阻塞，适合短时、确定性命令
   - 与异步版本共享日志与错误输出策略
 
-章节来源
-- [main.js](file://main.js#L432-L461)
+**章节来源**
+- [main.js:432-461](file://main.js#L432-L461)
 
 ### 错误处理与格式化算法
 - 输入
@@ -161,12 +168,12 @@ end
   - 解析 error：优先尝试 JSON.parse；若失败则降级为 { stderr: error } 或 { error, stderr }
   - 冲突检测：基于 stderr/stdout 中包含 CONFLICT、could not apply 等关键词
   - 冲突分支
-    - 生成“🍒 Git Cherry-pick 冲突发生！”标题
+    - 生成"🍒 Git Cherry-pick 冲突发生！"标题
     - 输出源分支、目标分支、提交哈希
     - 提取冲突文件列表（去重），支持从 stdout/stderr 提取
-    - 提供“请恢复工作区后使用 UGit 手动拣选此提交”的建议
+    - 提供"请恢复工作区后使用 UGit 手动拣选此提交"的建议
   - 非冲突分支
-    - 生成“❌ Git操作执行失败”标题
+    - 生成"❌ Git操作执行失败"标题
     - 输出操作类型、源/目标分支、提交哈希
     - 清洗 stderr：去除多余 hint、转义字符，保留核心错误信息
     - 输出执行命令与工作目录（仅在必要时）
@@ -174,8 +181,8 @@ end
 - 输出
   - 格式化后的用户可读错误信息字符串
 
-章节来源
-- [main.js](file://main.js#L150-L313)
+**章节来源**
+- [main.js:150-313](file://main.js#L150-L313)
 
 ### 工作区恢复算法
 - 目标：在 cherry-pick 失败或异常时，尽可能恢复工作区到初始状态
@@ -185,12 +192,43 @@ end
   - 检查 git status --porcelain，清理未跟踪/已暂存文件
   - 若清理失败，逐个 checkout . 或 checkout HEAD -- "<file>"
   - 切回 originalBranch（若提供）
-  - 安全地尝试 stash pop（仅在工作区干净时）
+  - **新增**：安全地恢复 stash（如果存在且工作区干净）
 - 异常处理
   - 捕获并记录所有中间错误，返回 { success: false, error } 结果
 
-章节来源
-- [main.js](file://main.js#L315-L430)
+**更新** 增强了 stash pop 的冲突处理逻辑，现在会检查工作区状态以确保安全恢复
+
+**章节来源**
+- [main.js:315-430](file://main.js#L315-L430)
+
+### 改进的 stash pop 冲突处理机制
+- **新增功能**：在恢复工作区时，先检查工作区是否干净
+- **安全检查**：只有在工作区完全干净时才执行 stash pop
+- **智能降级**：如果工作区有未提交修改，跳过 stash 恢复并给出提示
+- **增强错误处理**：对 stash pop 操作增加了更完善的冲突检测和撤销机制
+- **多层保护**：即使 stash pop 失败，也会尝试撤销冲突标记并清理工作区
+
+```mermaid
+flowchart TD
+Start(["开始恢复工作区"]) --> CheckStash["检查 stash 列表"]
+CheckStash --> HasStash{"存在 stash 吗?"}
+HasStash --> |否| Skip["跳过恢复"]
+HasStash --> |是| CheckClean["检查工作区状态"]
+CheckClean --> IsClean{"工作区干净吗?"}
+IsClean --> |是| SafePop["安全执行 stash pop"]
+IsClean --> |否| Warn["警告：跳过恢复以保证安全"]
+SafePop --> Success["恢复成功"]
+Warn --> Manual["提示：稍后手动执行 git stash pop"]
+Skip --> End(["结束"])
+Manual --> End
+Success --> End
+```
+
+**图表来源**
+- [main.js:397-421](file://main.js#L397-L421)
+
+**章节来源**
+- [main.js:397-421](file://main.js#L397-L421)
 
 ### IPC 与日志系统
 - 预加载层
@@ -204,11 +242,11 @@ end
   - logCmd(command)：渲染命令行日志
   - window.electronAPI.onLog(callback)：订阅日志事件，统一渲染
 
-章节来源
-- [preload.js](file://preload.js#L4-L29)
-- [main.js](file://main.js#L97-L107)
-- [renderer.js](file://renderer.js#L93-L109)
-- [renderer.js](file://renderer.js#L1793-L1804)
+**章节来源**
+- [preload.js:4-29](file://preload.js#L4-L29)
+- [main.js:97-107](file://main.js#L97-L107)
+- [renderer.js:93-109](file://renderer.js#L93-L109)
+- [renderer.js:1793-1804](file://renderer.js#L1793-L1804)
 
 ### Cherry-pick 执行生命周期
 - 参数准备：sourceRepo、sourceBranch、commits、targets
@@ -241,11 +279,11 @@ Return --> Restore["切换回 originalBranch 并尝试 stash pop"]
 Restore --> End(["结束"])
 ```
 
-图表来源
-- [main.js](file://main.js#L725-L894)
+**图表来源**
+- [main.js:725-894](file://main.js#L725-L894)
 
-章节来源
-- [main.js](file://main.js#L725-L894)
+**章节来源**
+- [main.js:725-894](file://main.js#L725-L894)
 
 ## 依赖关系分析
 - Electron IPC
@@ -266,15 +304,15 @@ M --> L["日志系统(IPC)"]
 R --> L
 ```
 
-图表来源
-- [renderer.js](file://renderer.js#L1793-L1804)
-- [preload.js](file://preload.js#L4-L29)
-- [main.js](file://main.js#L97-L107)
+**图表来源**
+- [renderer.js:1793-1804](file://renderer.js#L1793-L1804)
+- [preload.js:4-29](file://preload.js#L4-L29)
+- [main.js:97-107](file://main.js#L97-L107)
 
-章节来源
-- [renderer.js](file://renderer.js#L1793-L1804)
-- [preload.js](file://preload.js#L4-L29)
-- [main.js](file://main.js#L97-L107)
+**章节来源**
+- [renderer.js:1793-1804](file://renderer.js#L1793-L1804)
+- [preload.js:4-29](file://preload.js#L4-L29)
+- [main.js:97-107](file://main.js#L97-L107)
 
 ## 性能考量
 - 命令缓存
@@ -289,8 +327,6 @@ R --> L
 - 错误早返回
   - 在 detectConflict 与 formatErrorForAlert 中尽早返回，减少后续无效操作
 
-[本节为通用性能建议，不直接分析具体文件]
-
 ## 故障排查指南
 - 常见错误类型
   - 冲突：stderr/stdout 包含 CONFLICT/could not apply；通过 formatErrorForAlert 提取冲突文件列表
@@ -301,17 +337,18 @@ R --> L
   - 主进程：控制台输出详细错误上下文（包含 command、cwd、stderr、stdout）
 - 恢复工作区
   - 使用 restoreWorkspace 或 abortCherryPick，确保回到 originalBranch 并清理工作区
+- **新增**：stash 恢复问题
+  - 如果 stash pop 导致冲突，系统会自动检测并撤销冲突标记
+  - 工作区不干净时会跳过 stash 恢复，避免数据丢失
 
-章节来源
-- [main.js](file://main.js#L150-L313)
-- [main.js](file://main.js#L315-L430)
-- [main.js](file://main.js#L463-L480)
-- [renderer.js](file://renderer.js#L1793-L1804)
+**章节来源**
+- [main.js:150-313](file://main.js#L150-L313)
+- [main.js:315-430](file://main.js#L315-L430)
+- [main.js:463-480](file://main.js#L463-L480)
+- [renderer.js:1793-1804](file://renderer.js#L1793-L1804)
 
 ## 结论
-本项目通过清晰的异步/同步命令封装、完善的错误格式化与工作区恢复机制，实现了可靠的 Git cherry-pick 自动化。建议在实际生产环境中进一步引入命令缓存、并发控制与超时策略，以提升用户体验与稳定性。
-
-[本节为总结性内容，不直接分析具体文件]
+本项目通过清晰的异步/同步命令封装、完善的错误格式化与工作区恢复机制，实现了可靠的 Git cherry-pick 自动化。最新的改进增强了 stash pop 的安全性，通过多层检查和保护机制确保工作区状态的一致性和数据安全。建议在实际生产环境中进一步引入命令缓存、并发控制与超时策略，以提升用户体验与稳定性。
 
 ## 附录
 
@@ -330,10 +367,11 @@ R --> L
 - 安全性
   - 严格校验 repoPath 与命令参数，避免注入风险
   - 对敏感操作（如 stash pop）进行前置条件检查（如工作区是否干净）
+  - **新增**：在执行可能破坏工作区的操作前，始终进行状态检查和备份
 
-章节来源
-- [main.js](file://main.js#L110-L148)
-- [main.js](file://main.js#L432-L461)
-- [main.js](file://main.js#L150-L313)
-- [preload.js](file://preload.js#L4-L29)
-- [renderer.js](file://renderer.js#L93-L109)
+**章节来源**
+- [main.js:110-148](file://main.js#L110-L148)
+- [main.js:432-461](file://main.js#L432-L461)
+- [main.js:150-313](file://main.js#L150-L313)
+- [preload.js:4-29](file://preload.js#L4-L29)
+- [renderer.js:93-109](file://renderer.js#L93-L109)

@@ -1019,15 +1019,15 @@ async function executeCherryPick() {
       log(`${target.repoName}: 已保存工作区`, 'info');
       await sleep(500);
       
-      logCmd('git fetch origin');
-      log(`${target.repoName}: 已获取最新代码`, 'info');
+      logCmd(`git fetch origin "${state.sourceBranch}"`);
+      log(`${target.repoName}: 已获取源分支最新代码`, 'info');
       await sleep(500);
       
       logCmd(`git checkout ${target.branch}`);
       log(`${target.repoName}: 已切换到 ${target.branch}`, 'info');
       await sleep(300);
       
-      logCmd('git pull');
+      logCmd(`git pull --ff-only origin "${target.branch}"`);
       log(`${target.repoName}: 已拉取最新代码`, 'info');
       await sleep(300);
       
@@ -1936,14 +1936,14 @@ function init() {
     updateConfigDropdown();
     updateTargetList();
     
-    // 动态设置版本号
+    // 显示 package.json 中的应用版本；获取失败时不伪造旧版本号
     const versionElement = document.getElementById('app-version');
     if (versionElement && window.electronAPI) {
       window.electronAPI.getAppVersion().then(version => {
         versionElement.textContent = `v${version}`;
       }).catch(err => {
         console.log('获取版本号失败:', err);
-        versionElement.textContent = 'v1.0.1'; // 默认版本
+        versionElement.textContent = '版本未知';
       });
     }
     
@@ -1961,33 +1961,43 @@ async function refreshAllRepoBranches() {
   if (!window.electronAPI) return;
 
   try {
-    // 刷新源仓库分支
+    // 一个配置可以有多个目标分支指向同一仓库；按路径去重后每个仓库只查询一次。
+    const normalizeRepoKey = repoPath => repoPath.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+    const reposToRefresh = new Map();
     if (state.sourceRepo) {
-      try {
-        const branches = await window.electronAPI.getBranches(state.sourceRepo);
-        const repoIndex = state.repos.findIndex(r => r.path === state.sourceRepo);
-        if (repoIndex !== -1) {
-          state.repos[repoIndex].branches = branches;
-        }
-        log(`源仓库分支已刷新: ${branches.length} 个分支`, 'info');
-      } catch (error) {
-        log(`源仓库分支刷新失败: ${error.message}`, 'error');
+      const sourceRepo = state.repos.find(repo => repo.path === state.sourceRepo);
+      reposToRefresh.set(normalizeRepoKey(state.sourceRepo), {
+        path: state.sourceRepo,
+        name: sourceRepo ? sourceRepo.name : state.sourceRepo,
+        roles: ['源仓库']
+      });
+    }
+
+    for (const target of state.targets) {
+      if (!target.repoPath) continue;
+      const key = normalizeRepoKey(target.repoPath);
+      const existing = reposToRefresh.get(key);
+      if (existing) {
+        if (!existing.roles.includes('目标仓库')) existing.roles.push('目标仓库');
+      } else {
+        reposToRefresh.set(key, {
+          path: target.repoPath,
+          name: target.repoName || target.repoPath,
+          roles: ['目标仓库']
+        });
       }
     }
 
-    // 刷新目标仓库分支
-    for (const target of state.targets) {
-      if (target.repoPath) {
-        try {
-          const branches = await window.electronAPI.getBranches(target.repoPath);
-          const repoIndex = state.repos.findIndex(r => r.path === target.repoPath);
-          if (repoIndex !== -1) {
-            state.repos[repoIndex].branches = branches;
-          }
-          log(`目标仓库 ${target.repoName} 分支已刷新: ${branches.length} 个分支`, 'info');
-        } catch (error) {
-          log(`目标仓库 ${target.repoName} 分支刷新失败: ${error.message}`, 'error');
+    for (const repoToRefresh of reposToRefresh.values()) {
+      try {
+        const branches = await window.electronAPI.getBranches(repoToRefresh.path);
+        const repoIndex = state.repos.findIndex(r => normalizeRepoKey(r.path) === normalizeRepoKey(repoToRefresh.path));
+        if (repoIndex !== -1) {
+          state.repos[repoIndex].branches = branches;
         }
+        log(`${repoToRefresh.roles.join('/')} ${repoToRefresh.name} 分支已刷新: ${branches.length} 个分支`, 'info');
+      } catch (error) {
+        log(`仓库 ${repoToRefresh.name} 分支刷新失败: ${error.message}`, 'error');
       }
     }
 

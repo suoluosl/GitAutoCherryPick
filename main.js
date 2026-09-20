@@ -56,11 +56,6 @@ function createWindow() {
   });
 
   mainWindow.loadFile('index.html')
-  
-  // 等待页面加载完成后再发送初始化日志
-  mainWindow.webContents.once('dom-ready', () => {
-    sendLog('应用已启动', 'info')
-  })
 }
 
 // 保存窗口状态到文件
@@ -114,6 +109,9 @@ function runGitCommand(repoPath, command, logCommand = true, context = {}) {
     
     exec(`git ${command}`, { cwd: repoPath, encoding: 'utf8' }, (error, stdout, stderr) => {
       if (error) {
+        // 从context中提取控制选项，不传入errorContext
+        const { suppressErrorLog, ...remainingContext } = context;
+        
         // 构建完整的错误上下文
         const errorContext = {
           command: `git ${command}`,
@@ -121,17 +119,21 @@ function runGitCommand(repoPath, command, logCommand = true, context = {}) {
           error: error.message,
           stderr: stderr,
           stdout: stdout,
-          ...context // 合并传入的上下文信息
+          ...remainingContext // 合并传入的上下文信息（不含控制选项）
         };
         
-        // 向控制台输出详细错误信息，便于调试
-        console.error(`Git命令执行失败:`, errorContext);
+        // 预期内的失败（例如没有进行中的 cherry-pick）不污染控制台。
+        if (!suppressErrorLog) {
+          console.error(`Git命令执行失败:`, errorContext);
+        }
         
-        // 错误时总是显示错误信息
-        if (stderr) {
-          sendLog(`❌ 命令执行失败:\n${stderr}`, 'error')
-        } else {
-          sendLog(`❌ 命令执行失败: ${error.message}`, 'error')
+        // 错误时显示错误信息（除非调用方明确要求静默）
+        if (!suppressErrorLog) {
+          if (stderr) {
+            sendLog(`❌ 命令执行失败:\n${stderr}`, 'error')
+          } else {
+            sendLog(`❌ 命令执行失败: ${error.message}`, 'error')
+          }
         }
         
         // 拒绝Promise并传递完整错误信息
@@ -145,6 +147,117 @@ function runGitCommand(repoPath, command, logCommand = true, context = {}) {
       }
     })
   })
+}
+
+const repoOperationQueues = new Map()
+
+// 同一仓库的写操作必须完整串行，避免 checkout/fetch/cherry-pick 相互穿插。
+async function withRepoLock(repoPath, operation) {
+  const key = path.resolve(repoPath).toLowerCase()
+  const previous = repoOperationQueues.get(key) || Promise.resolve()
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const tail = previous.catch(() => {}).then(() => gate)
+  repoOperationQueues.set(key, tail)
+
+  await previous.catch(() => {})
+  try {
+    return await operation()
+  } finally {
+    release()
+    if (repoOperationQueues.get(key) === tail) {
+      repoOperationQueues.delete(key)
+    }
+  }
+}
+
+function isConcurrentRefUpdate(error) {
+  return error && /cannot lock ref .* is at .* but expected/i.test(error.message || '')
+}
+
+async function runGitCommandWithRefRetry(repoPath, command, logCommand = true, context = {}, maxAttempts = 3) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await runGitCommand(repoPath, command, logCommand, {
+        ...context,
+        suppressErrorLog: attempt < maxAttempts || context.suppressErrorLog
+      })
+    } catch (error) {
+      if (!isConcurrentRefUpdate(error) || attempt === maxAttempts) {
+        throw error
+      }
+
+      const delayMs = 250 * attempt
+      sendLog(`检测到远端引用被其他进程更新，${delayMs}ms 后重试 (${attempt}/${maxAttempts - 1})`, 'warning')
+      await new Promise(resolve => setTimeout(resolve, delayMs))
+    }
+  }
+}
+
+async function createOperationStash(repoPath, repoName) {
+  const status = await runGitCommand(repoPath, 'status --porcelain', false)
+  if (!status) {
+    sendLog(`${repoName}: 工作区干净，无需暂存`, 'info')
+    return null
+  }
+
+  const marker = `git-auto-cherry-pick-${Date.now()}-${process.pid}-${Math.random().toString(16).slice(2)}`
+  await runGitCommand(repoPath, `stash push --include-untracked -m "${marker}"`, false)
+  let oid = null
+  try {
+    oid = await runGitCommand(repoPath, 'rev-parse --verify refs/stash', false, { suppressErrorLog: true })
+  } catch (error) {
+    // 后续仍可通过唯一 marker 找回，不能因为读取 OID 失败而失去本次 stash 的归属信息。
+  }
+  sendLog(`${repoName}: 已保存本次工作区`, 'success')
+  return { marker, oid }
+}
+
+async function findOperationStashRef(repoPath, operationStash) {
+  const stashList = await runGitCommand(repoPath, 'stash list --format="%H%x09%gd%x09%gs"', false)
+  const match = stashList.split('\n')
+    .map(line => line.split('\t'))
+    .find(parts => (!operationStash.oid || parts[0] === operationStash.oid) &&
+      parts.slice(2).join('\t').includes(operationStash.marker))
+  return match ? match[1] : null
+}
+
+async function restoreOperationStash(repoPath, repoName, operationStash) {
+  if (!operationStash) return true
+
+  const stashRef = await findOperationStashRef(repoPath, operationStash)
+  if (!stashRef) {
+    sendLog(`${repoName}: 未找到本次创建的 stash，未触碰其他 stash`, 'warning')
+    return false
+  }
+
+  sendLog(`${repoName}: 正在恢复本次工作区状态...`, 'info')
+  try {
+    await runGitCommand(repoPath, `stash apply --index "${stashRef}"`, false, { suppressErrorLog: true })
+  } catch (error) {
+    sendLog(`${repoName}: 本次 stash 恢复发生冲突，正在撤销已应用的跟踪文件；stash 将保留为 ${stashRef}`, 'warning')
+    try {
+      await runGitCommand(repoPath, 'reset --merge', false, { suppressErrorLog: true })
+    } catch (resetError) {
+      sendLog(`${repoName}: 撤销 stash 冲突失败，请手动处理；${stashRef} 仍保留`, 'error')
+    }
+    return false
+  }
+
+  try {
+    await runGitCommand(repoPath, `stash drop "${stashRef}"`, false)
+  } catch (error) {
+    sendLog(`${repoName}: 工作区已恢复，但删除 ${stashRef} 失败，请稍后手动确认`, 'warning')
+    return false
+  }
+
+  sendLog(`${repoName}: 已恢复本次工作区状态`, 'success')
+  return true
+}
+
+async function getUnmergedFiles(repoPath) {
+  const output = await runGitCommand(repoPath, 'diff --name-only --diff-filter=U', false)
+  return output ? output.split('\n').filter(Boolean) : []
 }
 
 // 全局错误处理函数，生成详细的系统弹窗信息
@@ -325,7 +438,7 @@ global.restoreWorkspace = async function(repoPath, originalBranch) {
     // 中止当前的cherry-pick操作
     try {
       sendLog(`执行: git cherry-pick --abort`, 'info');
-      const abortResult = await runGitCommand(repoPath, 'cherry-pick --abort', true);
+      const abortResult = await runGitCommand(repoPath, 'cherry-pick --abort', true, { suppressErrorLog: true });
       sendLog(`已中止cherry-pick操作: ${abortResult}`, 'success');
       
       // 添加短暂延迟确保abort完全生效
@@ -394,24 +507,13 @@ global.restoreWorkspace = async function(repoPath, originalBranch) {
       sendLog(`已切换回分支 ${originalBranch}`, 'success');
     }
     
-    // 安全地恢复stash（如果存在且工作区干净）
+    // 这里没有本次操作创建的 stash 标识，不能自动 pop，避免误恢复历史 stash。
     try {
       sendLog(`检查stash状态`, 'info');
       const stashList = await runGitCommand(repoPath, 'stash list', false);
       
       if (stashList && stashList.trim()) {
-        sendLog(`检测到stash条目，尝试恢复...`, 'info');
-        
-        // 检查工作区是否干净
-        const statusOutput = await runGitCommand(repoPath, 'status --porcelain', false);
-        if (!statusOutput || statusOutput.trim() === '') {
-          // 工作区干净，可以安全恢复stash
-          await runGitCommand(repoPath, 'stash pop', true);
-          sendLog(`已成功恢复stash修改`, 'success');
-        } else {
-          sendLog(`工作区有未提交修改，跳过stash恢复以保证安全`, 'warning');
-          sendLog(`您可以稍后手动执行: git stash pop`, 'info');
-        }
+        sendLog(`检测到已有 stash，但无法确认其归属，已保留且未自动恢复`, 'warning');
       } else {
         sendLog(`无stash需要恢复`, 'info');
       }
@@ -556,24 +658,28 @@ ipcMain.handle('dialog:selectFolder', async () => {
 // ============== Git 操作 ==============
 async function getBranches(repoPath) {
   try {
-    // 先执行 fetch 远程更新并等待完成（带超时控制）
+    // 直接读取远端分支，不修改 refs/remotes，避免与 cherry-pick 流程争抢引用锁。
+    let remoteBranches = []
     try {
-      // 设置5秒超时
-      const fetchPromise = runGitCommand(repoPath, 'fetch --prune', false);
-      const timeoutPromise = new Promise((_, reject) => 
-        setTimeout(() => reject(new Error('Fetch timeout')), 5000)
-      );
-      
-      await Promise.race([fetchPromise, timeoutPromise]);
-      console.log(`Successfully fetched updates for ${repoPath}`);
-    } catch (fetchError) {
-      // fetch 失败或超时时记录错误但继续执行
-      console.log(`Fetch failed or timed out for ${repoPath}:`, fetchError.message);
+      const remoteOutput = await runGitCommand(repoPath, 'ls-remote --heads origin', false, { suppressErrorLog: true })
+      remoteBranches = remoteOutput
+        .split('\n')
+        .map(line => line.match(/\srefs\/heads\/(.+)$/))
+        .filter(Boolean)
+        .map(match => match[1])
+    } catch (remoteError) {
+      // 网络不可用时退回现有远端跟踪分支，但不启动后台 fetch。
+      sendLog(`读取远端分支失败，使用本地缓存: ${repoPath}`, 'warning')
+      const cachedRemoteOutput = await runGitCommand(repoPath, 'branch -r', false)
+      remoteBranches = cachedRemoteOutput
+        .split('\n')
+        .map(line => line.replace(/^\*?\s*/, '').trim())
+        .filter(line => line && !line.includes(' -> ') && !line.endsWith('/HEAD'))
+        .map(branch => branch.replace(/^remotes\/origin\//, '').replace(/^origin\//, ''))
     }
     
-    // 分别获取本地和远程分支
+    // 获取本地分支并与远端结果合并。
     const localOutput = await runGitCommand(repoPath, 'branch', false);
-    const remoteOutput = await runGitCommand(repoPath, 'branch -r', false);
     
     // 处理本地分支
     const localBranches = localOutput
@@ -584,24 +690,8 @@ async function getBranches(repoPath) {
       .filter(branch => !branch.startsWith('ugit-stash/')) // 排除ugit-stash分支
       .filter(branch => branch !== 'HEAD');
     
-    // 处理远程分支
-    const remoteBranches = remoteOutput
-      .split('\n')
-      .map(line => line.replace(/^\*?\s*/, '').trim())
-      .filter(line => line && line.length > 0)
-      .filter(line => !line.includes(' -> '))
-      .filter(line => !line.endsWith('/HEAD'))
-      .filter(branch => !branch.startsWith('ugit-stash/')) // 排除ugit-stash分支
-      .map(branch => {
-        // 规范化远程分支名称，去掉 origin/ 前缀
-        if (branch.startsWith('origin/')) {
-          return branch.substring('origin/'.length);
-        } else if (branch.startsWith('remotes/origin/')) {
-          return branch.substring('remotes/origin/'.length);
-        }
-        return branch;
-      })
-      .filter(branch => branch && branch.length > 0);
+    remoteBranches = remoteBranches
+      .filter(branch => branch && !branch.startsWith('ugit-stash/') && branch !== 'HEAD')
     
     // 合并本地和远程分支，本地分支优先
     const allBranches = [...localBranches];
@@ -731,26 +821,27 @@ ipcMain.handle('git:cherryPick', async (event, options) => {
     const repoName = path.basename(repoPath)
     let originalBranch; // 在循环开始时声明变量
     let failRecorded = false;  // 防止重复记录失败
-    
+    let operationStash = null
+
+    await withRepoLock(repoPath, async () => {
     try {
       // 1. 保存当前分支
       sendLog(`${repoName}: 保存当前状态...`, 'info')
       originalBranch = await runGitCommand(repoPath, 'rev-parse --abbrev-ref HEAD')
       
-      // 2. Stash 当前修改（包含未跟踪文件，不显示结果）
-      await runGitCommand(repoPath, 'stash --include-untracked', false)
-      sendLog(`${repoName}: 已保存工作区`, 'success')
+      // 2. 只记录并恢复本次实际创建的 stash，绝不 pop 历史条目。
+      operationStash = await createOperationStash(repoPath, repoName)
       
-      // 3. Fetch 最新代码
-      await runGitCommand(repoPath, 'fetch origin', true)
-      sendLog(`${repoName}: 已获取最新代码`, 'success')
+      // 3. 只获取源分支对象，避免无关远端引用发生锁竞争。
+      await runGitCommandWithRefRetry(repoPath, `fetch origin "${sourceBranch}"`, true)
+      sendLog(`${repoName}: 已获取源分支最新代码`, 'success')
       
       // 4. 切换到目标分支
       await runGitCommand(repoPath, `checkout ${branch}`, true)
       sendLog(`${repoName}: 已切换到 ${branch}`, 'success')
       
-      // 5. Pull 最新代码
-      await runGitCommand(repoPath, 'pull', true)
+      // 5. 只拉取当前目标分支，并拒绝隐式合并提交。
+      await runGitCommandWithRefRetry(repoPath, `pull --ff-only origin "${branch}"`, true)
       sendLog(`${repoName}: 已拉取最新代码`, 'success')
       
       // 6. Cherry-pick 每个提交
@@ -771,24 +862,15 @@ ipcMain.handle('git:cherryPick', async (event, options) => {
         } catch (error) {
           cherryPickSuccess = false
           
-          // 先检测是否是冲突（在abort之前，否则状态会被清理）
-          let isConflict = false
+          // 先检测全部未合并状态（包括 DU/UD），再执行 abort。
           let conflictFiles = []
           try {
-            const status = await runGitCommand(repoPath, 'status --porcelain')
-            if (status.includes('UU') || status.includes('AA') || status.includes('DD') || 
-                status.includes('AU') || status.includes('UA')) {
-              isConflict = true
-              conflictFiles = status.split('\n')
-                .filter(line => /^(UU|AA|DD|AU|UA)/.test(line))
-                .map(line => line.slice(3).trim())
-            }
+            conflictFiles = await getUnmergedFiles(repoPath)
           } catch (statusErr) {
-            // 如果status检查失败，从错误信息中判断
-            if (error.message && (error.message.includes('CONFLICT') || error.message.includes('could not apply'))) {
-              isConflict = true
-            }
+            // diff 检查失败时仍可从 cherry-pick 的标准错误判断。
           }
+          const isConflict = conflictFiles.length > 0 ||
+            (error.message && (error.message.includes('CONFLICT') || error.message.includes('could not apply')))
           
           // 尝试中止 cherry-pick
           try {
@@ -867,34 +949,12 @@ ipcMain.handle('git:cherryPick', async (event, options) => {
         }
       }
       
-      // 9. 恢复stash（静默执行，无stash时不报错）
+      // 9. 只恢复本次操作创建的 stash。
       try {
-        sendLog(`${repoName}: 正在恢复工作区状态...`, 'info')
-        await new Promise((resolve) => {
-          exec('git stash pop', { cwd: repoPath, encoding: 'utf8' }, (error, stdout) => {
-            if (error) {
-              if (stdout && stdout.includes('No stash')) {
-                sendLog(`${repoName}: 无待恢复的stash`, 'info')
-              } else {
-                // stash pop 产生了冲突标记，立即撤销
-                sendLog(`${repoName}: stash恢复时有冲突，正在撤销...`, 'warning')
-                exec('git reset --merge', { cwd: repoPath }, (err2) => {
-                  if (err2) {
-                    sendLog(`${repoName}: 撤销冲突失败，请手动处理`, 'error')
-                  } else {
-                    sendLog(`${repoName}: 已撤销stash恢复，工作区已清理`, 'info')
-                  }
-                  resolve()
-                })
-              }
-            } else {
-              sendLog(`${repoName}: 已恢复工作区状态`, 'success')
-              resolve()
-            }
-          })
-        })
+        await restoreOperationStash(repoPath, repoName, operationStash)
+        operationStash = null
       } catch (stashError) {
-        // 忽略
+        sendLog(`${repoName}: 恢复本次 stash 失败，原 stash 保留`, 'warning')
       }
       
     } catch (error) {
@@ -927,31 +987,10 @@ ipcMain.handle('git:cherryPick', async (event, options) => {
         }
       }
       try {
-        await new Promise((resolve) => {
-          exec('git stash pop', { cwd: repoPath, encoding: 'utf8' }, (error, stdout) => {
-            if (error) {
-              if (stdout && stdout.includes('No stash')) {
-                sendLog(`${repoName}: 无待恢复的stash`, 'info')
-              } else {
-                // stash pop 产生了冲突标记，立即撤销
-                sendLog(`${repoName}: stash恢复时有冲突，正在撤销...`, 'warning')
-                exec('git reset --merge', { cwd: repoPath }, (err2) => {
-                  if (err2) {
-                    sendLog(`${repoName}: 撤销冲突失败，请手动处理`, 'error')
-                  } else {
-                    sendLog(`${repoName}: 已撤销stash恢复，工作区已清理`, 'info')
-                  }
-                  resolve()
-                })
-              }
-            } else {
-              sendLog(`${repoName}: 已恢复工作区状态`, 'success')
-              resolve()
-            }
-          })
-        })
-      } catch (e) {
-        // 忽略
+        await restoreOperationStash(repoPath, repoName, operationStash)
+        operationStash = null
+      } catch (stashError) {
+        sendLog(`${repoName}: 恢复本次 stash 失败，原 stash 保留`, 'warning')
       }
     }
     
@@ -959,21 +998,18 @@ ipcMain.handle('git:cherryPick', async (event, options) => {
     try {
       // 清理cherry-pick残留（如果有中止失败的情况）
       try {
-        await runGitCommand(repoPath, 'cherry-pick --abort', false)
+        await runGitCommand(repoPath, 'cherry-pick --abort', false, { suppressErrorLog: true })
       } catch (e) {
         // 无进行中的cherry-pick，忽略
       }
       
-      // 清理工作区冲突标记（如果有 stash pop 或其它残留冲突）
+      // 清理工作区冲突标记（如果有 stash apply 或其它残留冲突）
       try {
-        const status = await runGitCommand(repoPath, 'status --porcelain', false)
-        if (status && status.trim()) {
-          const hasConflict = /^(UU|AA|DD|AU|UA)/m.test(status)
-          if (hasConflict) {
-            sendLog(`${repoName}: 检测到工作区有冲突残留，正在清理...`, 'warning')
-            await runGitCommand(repoPath, 'reset --merge', false)
-            sendLog(`${repoName}: 冲突残留已清理`, 'info')
-          }
+        const unmergedFiles = await getUnmergedFiles(repoPath)
+        if (unmergedFiles.length > 0) {
+          sendLog(`${repoName}: 检测到工作区有冲突残留，正在清理...`, 'warning')
+          await runGitCommand(repoPath, 'reset --merge', false)
+          sendLog(`${repoName}: 冲突残留已清理`, 'info')
         }
       } catch (e) {
         // 检查冲突失败，忽略
@@ -1005,6 +1041,7 @@ ipcMain.handle('git:cherryPick', async (event, options) => {
     } catch (e) {
       // 最终兜底不出错
     }
+    })
   }
   
   // 所有目标处理完毕，检查是否有push失败的仓库，切回失败分支方便用户手动推送
@@ -1025,17 +1062,11 @@ ipcMain.handle('git:cherryPick', async (event, options) => {
     
     // 切到第一个push失败的分支
     const firstFailed = failedBranches[0]
+    await withRepoLock(repoPath, async () => {
     try {
       sendLog(`${repoName}: 切换到待推送分支 ${firstFailed.branch}...`, 'info')
       await runGitCommand(repoPath, `checkout ${firstFailed.branch}`, true)
       sendLog(`${repoName}: 已切换到 ${firstFailed.branch}，可直接推送`, 'success')
-      
-      // 恢复stash
-      try {
-        await runGitCommand(repoPath, 'stash pop', false)
-      } catch (stashError) {
-        // 忽略stash错误
-      }
       
       // 如果同一仓库有多个分支push失败，提醒用户
       if (failedBranches.length > 1) {
@@ -1045,6 +1076,7 @@ ipcMain.handle('git:cherryPick', async (event, options) => {
     } catch (checkoutError) {
       sendLog(`${repoName}: 切换到 ${firstFailed.branch} 失败: ${checkoutError.message}`, 'error')
     }
+    })
   }
   
   // 统计结果
@@ -1074,7 +1106,8 @@ ipcMain.handle('git:pushAll', async (event, targets) => {
   for (const target of targets) {
     const { repoPath, branch } = target
     const repoName = path.basename(repoPath)
-    
+
+    await withRepoLock(repoPath, async () => {
     try {
       sendLog(`正在推送 ${repoName} (${branch})...`, 'info')
       
@@ -1094,16 +1127,11 @@ ipcMain.handle('git:pushAll', async (event, targets) => {
         message: '推送成功'
       })
       
-      // 恢复原分支和 stash
+      // 恢复原分支。这里没有本次操作创建的 stash 标识，不能自动 pop。
       if (target.originalBranch && currentBranch !== target.originalBranch) {
         sendLog(`${repoName}: 切换回原分支 ${target.originalBranch}`, 'info')
         await runGitCommand(repoPath, `checkout ${target.originalBranch}`, true)
         sendLog(`${repoName}: 已切换回原分支 ${target.originalBranch}`, 'success')
-        try {
-          await runGitCommand(repoPath, 'stash pop', false)
-        } catch {
-          // stash 可能为空，忽略错误
-        }
       }
     } catch (error) {
       hasError = true
@@ -1126,6 +1154,7 @@ ipcMain.handle('git:pushAll', async (event, targets) => {
         formattedAlert: errorAlert  // 添加格式化的错误信息
       })
     }
+    })
   }
   
   // 根据结果决定最终状态
@@ -1150,7 +1179,8 @@ ipcMain.handle('git:pushAll', async (event, targets) => {
 
 ipcMain.handle('git:resolveConflict', async (event, repoPath, files, originalBranch = null) => {
   const repoName = path.basename(repoPath)
-  
+
+  return await withRepoLock(repoPath, async () => {
   try {
     for (const file of files) {
       if (file.resolution === 'ours') {
@@ -1189,6 +1219,7 @@ ipcMain.handle('git:resolveConflict', async (event, repoPath, files, originalBra
     sendLog(`${repoName}: 解决冲突失败 - ${error.message}`, 'error')
     return { success: false, error: error.message }
   }
+  })
 })
 
 ipcMain.handle('git:restoreWorkspace', async (event, repoPath, originalBranch = null) => {
@@ -1202,12 +1233,13 @@ ipcMain.handle('git:restoreWorkspace', async (event, repoPath, originalBranch = 
     return { success: false, error: '缺少仓库路径参数' };
   }
   
-  return await global.restoreWorkspace(repoPath, originalBranch);
+  return await withRepoLock(repoPath, () => global.restoreWorkspace(repoPath, originalBranch));
 })
 
 ipcMain.handle('git:abortCherryPick', async (event, repoPath, originalBranch = null) => {
   const repoName = path.basename(repoPath)
-  
+
+  return await withRepoLock(repoPath, async () => {
   try {
     await runGitCommand(repoPath, 'cherry-pick --abort', true)
     sendLog(`${repoName}: 已中止 cherry-pick`, 'info')
@@ -1234,4 +1266,5 @@ ipcMain.handle('git:abortCherryPick', async (event, repoPath, originalBranch = n
     
     return { success: false, error: error.message }
   }
+  })
 })
